@@ -1,64 +1,59 @@
 name: Build APK
-on:
-  push:
-  workflow_dispatch:
+on: [push, workflow_dispatch]
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - name: Create project files
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Generate project
         run: |
-          mkdir -p .
-          cat > settings.gradle.kts <<'TT_EOF'
+          mkdir -p app/src/main/java/com/streak/keeper app/src/main/res/xml app/src/main/res/values
+
+          cat > settings.gradle.kts <<'EOF'
           pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
           }
           dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
+              repositories { google(); mavenCentral() }
           }
-          rootProject.name = "TinyTaskAndroid"
+          rootProject.name = "StreakKeeper"
           include(":app")
-          TT_EOF
-          mkdir -p .
-          cat > build.gradle.kts <<'TT_EOF'
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
           plugins {
               id("com.android.application") version "8.5.2" apply false
               id("org.jetbrains.kotlin.android") version "1.9.24" apply false
           }
-          TT_EOF
-          mkdir -p .
-          cat > gradle.properties <<'TT_EOF'
-          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
-          android.useAndroidX=true
-          android.nonTransitiveRClass=true
-          TT_EOF
-          mkdir -p app
-          cat > app/build.gradle.kts <<'TT_EOF'
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
           plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
           }
-
           android {
-              namespace = "com.example.tinytask"
+              namespace = "com.streak.keeper"
               compileSdk = 34
-
               defaultConfig {
-                  applicationId = "com.example.tinytask"
-                  minSdk = 24
+                  applicationId = "com.streak.keeper"
+                  minSdk = 26
                   targetSdk = 34
                   versionCode = 1
                   versionName = "1.0"
@@ -69,531 +64,374 @@ jobs:
               }
               kotlinOptions { jvmTarget = "17" }
           }
-          TT_EOF
-          mkdir -p app/src/main
-          cat > app/src/main/AndroidManifest.xml <<'TT_EOF'
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <application
-                  android:label="@string/app_name"
-                  android:icon="@android:drawable/ic_media_play"
-                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
-                  android:allowBackup="true">
+              <uses-permission android:name="android.permission.WAKE_LOCK"/>
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+              <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
 
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true">
+              <queries>
+                  <package android:name="com.zhiliaoapp.musically"/>
+                  <package android:name="com.ss.android.ugc.trill"/>
+              </queries>
+
+              <application android:label="Streak Keeper"
+                  android:theme="@android:style/Theme.DeviceDefault.Light">
+                  <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
                   </activity>
 
-                  <service
-                      android:name=".RecorderService"
-                      android:exported="false"
-                      android:label="@string/app_name"
+                  <receiver android:name=".AlarmReceiver" android:exported="false">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                      </intent-filter>
+                  </receiver>
+
+                  <service android:name=".StreakService"
+                      android:exported="true"
+                      android:label="Streak Keeper"
                       android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
                       <intent-filter>
-                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                          <action android:name="android.accessibilityservice.AccessibilityService"/>
                       </intent-filter>
-                      <meta-data
-                          android:name="android.accessibilityservice"
-                          android:resource="@xml/accessibility_config" />
+                      <meta-data android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_config"/>
                   </service>
               </application>
           </manifest>
-          TT_EOF
-          mkdir -p app/src/main/res/values
-          cat > app/src/main/res/values/strings.xml <<'TT_EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <string name="app_name">TinyTask Recorder</string>
-              <string name="service_desc">Показывает плавающую панель записи и воспроизводит записанные касания и свайпы в любых приложениях.</string>
-          </resources>
-          TT_EOF
-          mkdir -p app/src/main/res/xml
-          cat > app/src/main/res/xml/accessibility_config.xml <<'TT_EOF'
+          EOF
+
+          cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
               android:accessibilityEventTypes="typeWindowStateChanged"
               android:accessibilityFeedbackType="feedbackGeneric"
-              android:canPerformGestures="true"
-              android:description="@string/service_desc"
-              android:notificationTimeout="100" />
-          TT_EOF
-          mkdir -p app/src/main/java/com/example/tinytask
-          cat > app/src/main/java/com/example/tinytask/Store.kt <<'TT_EOF'
-          package com.example.tinytask
+              android:canRetrieveWindowContent="true"
+              android:packageNames="com.zhiliaoapp.musically,com.ss.android.ugc.trill"
+              android:notificationTimeout="100"
+              android:description="@string/desc"/>
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="desc">Автоматически отправляет сообщения в TikTok для продления огоньков</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/java/com/streak/keeper/Prefs.kt <<'EOF'
+          package com.streak.keeper
 
           import android.content.Context
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import java.io.File
-          import java.text.SimpleDateFormat
-          import java.util.Date
-          import java.util.Locale
 
-          data class Pt(val dt: Long, val x: Float, val y: Float)
-          data class Stroke(val gap: Long, val dur: Long, val pts: List<Pt>)
+          class Prefs(c: Context) {
+              private val sp = c.getSharedPreferences("p", Context.MODE_PRIVATE)
+              var names: String
+                  get() = sp.getString("names", "") ?: ""
+                  set(v) = sp.edit().putString("names", v).apply()
+              var msg: String
+                  get() = sp.getString("msg", "🔥") ?: "🔥"
+                  set(v) = sp.edit().putString("msg", v).apply()
+              var hour: Int
+                  get() = sp.getInt("h", 12)
+                  set(v) = sp.edit().putInt("h", v).apply()
+              var minute: Int
+                  get() = sp.getInt("m", 0)
+                  set(v) = sp.edit().putInt("m", v).apply()
+              var enabled: Boolean
+                  get() = sp.getBoolean("en", false)
+                  set(v) = sp.edit().putBoolean("en", v).apply()
+          }
+          EOF
 
-          object Store {
-              private fun dir(c: Context) = File(c.filesDir, "recs").apply { mkdirs() }
+          cat > app/src/main/java/com/streak/keeper/Scheduler.kt <<'EOF'
+          package com.streak.keeper
 
-              fun list(c: Context): List<File> =
-                  (dir(c).listFiles { f -> f.extension == "json" }?.toList() ?: emptyList())
-                      .sortedByDescending { it.name }
+          import android.app.AlarmManager
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Build
+          import java.util.Calendar
 
-              fun save(c: Context, strokes: List<Stroke>): String {
-                  val name = "rec_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                  val arr = JSONArray()
-                  for (s in strokes) {
-                      val pts = JSONArray()
-                      for (p in s.pts) pts.put(JSONArray().put(p.dt).put(p.x.toDouble()).put(p.y.toDouble()))
-                      arr.put(JSONObject().put("gap", s.gap).put("dur", s.dur).put("pts", pts))
+          object Scheduler {
+              private fun pending(c: Context) = PendingIntent.getBroadcast(
+                  c, 1, Intent(c, AlarmReceiver::class.java).setAction("run"),
+                  PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+              )
+
+              fun schedule(c: Context) {
+                  val p = Prefs(c)
+                  val am = c.getSystemService(AlarmManager::class.java)
+                  val pi = pending(c)
+                  if (!p.enabled) { am.cancel(pi); return }
+                  val cal = Calendar.getInstance().apply {
+                      set(Calendar.HOUR_OF_DAY, p.hour)
+                      set(Calendar.MINUTE, p.minute)
+                      set(Calendar.SECOND, 0)
+                      set(Calendar.MILLISECOND, 0)
+                      if (timeInMillis <= System.currentTimeMillis() + 1000) add(Calendar.DAY_OF_YEAR, 1)
                   }
-                  File(dir(c), "$name.json").writeText(arr.toString())
-                  setActive(c, name)
-                  return name
-              }
-
-              fun load(c: Context, name: String): List<Stroke> {
-                  val f = File(dir(c), "$name.json")
-                  if (!f.exists()) return emptyList()
-                  val arr = JSONArray(f.readText())
-                  val res = ArrayList<Stroke>()
-                  for (i in 0 until arr.length()) {
-                      val o = arr.getJSONObject(i)
-                      val pa = o.getJSONArray("pts")
-                      val pts = ArrayList<Pt>()
-                      for (j in 0 until pa.length()) {
-                          val p = pa.getJSONArray(j)
-                          pts.add(Pt(p.getLong(0), p.getDouble(1).toFloat(), p.getDouble(2).toFloat()))
-                      }
-                      res.add(Stroke(o.getLong("gap"), o.getLong("dur"), pts))
-                  }
-                  return res
-              }
-
-              fun delete(c: Context, name: String) {
-                  File(dir(c), "$name.json").delete()
-              }
-
-              fun setActive(c: Context, name: String) {
-                  c.getSharedPreferences("p", 0).edit().putString("active", name).apply()
-              }
-
-              fun active(c: Context): String? {
-                  val n = c.getSharedPreferences("p", 0).getString("active", null)
-                  val files = list(c)
-                  return if (n != null && files.any { it.nameWithoutExtension == n }) n
-                  else files.firstOrNull()?.nameWithoutExtension
+                  if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms())
+                      am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                  else
+                      am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
               }
           }
-          TT_EOF
-          mkdir -p app/src/main/java/com/example/tinytask
-          cat > app/src/main/java/com/example/tinytask/MainActivity.kt <<'TT_EOF'
-          package com.example.tinytask
+          EOF
+
+          cat > app/src/main/java/com/streak/keeper/AlarmReceiver.kt <<'EOF'
+          package com.streak.keeper
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+
+          class AlarmReceiver : BroadcastReceiver() {
+              override fun onReceive(c: Context, i: Intent) {
+                  Scheduler.schedule(c)
+                  if (i.action == "run") StreakService.instance?.runStreak()
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/streak/keeper/StreakService.kt <<'EOF'
+          package com.streak.keeper
+
+          import android.accessibilityservice.AccessibilityService
+          import android.content.Intent
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.PowerManager
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+          import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
+
+          class StreakService : AccessibilityService() {
+              companion object {
+                  @Volatile var instance: StreakService? = null
+                  val PKGS = listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
+                  val INBOX = listOf("inbox", "входящие", "сообщения", "messages")
+                  val SEND = listOf("send", "отправить")
+              }
+
+              @Volatile private var running = false
+
+              override fun onServiceConnected() { instance = this }
+              override fun onUnbind(intent: Intent?): Boolean { instance = null; return super.onUnbind(intent) }
+              override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
+              override fun onInterrupt() {}
+
+              fun runStreak() {
+                  if (running) return
+                  running = true
+                  Thread {
+                      val pm = getSystemService(PowerManager::class.java)
+                      @Suppress("DEPRECATION")
+                      val wl = pm.newWakeLock(
+                          PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                          "streak:wl"
+                      )
+                      wl.acquire(5 * 60 * 1000L)
+                      try {
+                          doRun()
+                      } catch (e: Exception) {
+                      } finally {
+                          if (wl.isHeld) wl.release()
+                          running = false
+                      }
+                  }.start()
+              }
+
+              private fun doRun() {
+                  val p = Prefs(this)
+                  val names = p.names.split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }
+                  if (names.isEmpty()) return
+                  val pkg = PKGS.firstOrNull { packageManager.getLaunchIntentForPackage(it) != null } ?: return
+                  val launch = packageManager.getLaunchIntentForPackage(pkg)!!
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                  sleep(1500)
+                  startActivity(launch)
+                  sleep(9000)
+                  for (n in names) {
+                      try { sendTo(n, p.msg) } catch (e: Exception) {}
+                  }
+                  performGlobalAction(GLOBAL_ACTION_HOME)
+              }
+
+              private fun sendTo(name: String, msg: String) {
+                  // 1. вкладка «Входящие»
+                  for (t in 0..2) {
+                      val tab = find(rootInActiveWindow) { n -> labels(n).any { l -> INBOX.any { l.equals(it, true) } } }
+                      if (tab != null && click(tab)) break
+                      sleep(1500)
+                  }
+                  sleep(2000)
+                  // 2. нужный чат
+                  var chat: AccessibilityNodeInfo? = null
+                  for (t in 0..4) {
+                      chat = find(rootInActiveWindow) { n -> labels(n).any { it.contains(name, true) } }
+                      if (chat != null) break
+                      find(rootInActiveWindow) { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                      sleep(1500)
+                  }
+                  if (chat == null || !click(chat)) return
+                  sleep(3000)
+                  // 3. ввод и отправка
+                  val et = find(rootInActiveWindow) { it.isEditable } ?: run { back(2); return }
+                  val args = Bundle().apply {
+                      putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, msg)
+                  }
+                  et.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                  sleep(1000)
+                  val send = find(rootInActiveWindow) { n -> labels(n).any { l -> SEND.any { l.equals(it, true) } } }
+                  if (send == null || !click(send)) {
+                      if (Build.VERSION.SDK_INT >= 30)
+                          find(rootInActiveWindow) { it.isEditable }?.performAction(AccessibilityAction.ACTION_IME_ENTER.id)
+                  }
+                  sleep(2000)
+                  back(2)
+                  sleep(1500)
+              }
+
+              private fun back(n: Int) { repeat(n) { performGlobalAction(GLOBAL_ACTION_BACK); sleep(800) } }
+
+              private fun sleep(ms: Long) {
+                  try { Thread.sleep(ms) } catch (e: InterruptedException) {}
+              }
+
+              private fun labels(n: AccessibilityNodeInfo): List<String> =
+                  listOfNotNull(n.text?.toString(), n.contentDescription?.toString())
+
+              private fun find(n: AccessibilityNodeInfo?, ok: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+                  if (n == null) return null
+                  if (ok(n)) return n
+                  for (i in 0 until n.childCount) {
+                      val r = find(n.getChild(i), ok)
+                      if (r != null) return r
+                  }
+                  return null
+              }
+
+              private fun click(n: AccessibilityNodeInfo): Boolean {
+                  var c: AccessibilityNodeInfo? = n
+                  while (c != null) {
+                      if (c.isClickable && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                      c = c.parent
+                  }
+                  return false
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/streak/keeper/MainActivity.kt <<'EOF'
+          package com.streak.keeper
 
           import android.app.Activity
+          import android.app.TimePickerDialog
           import android.content.Intent
-          import android.graphics.Typeface
+          import android.net.Uri
+          import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
-          import android.view.Gravity
           import android.widget.Button
+          import android.widget.EditText
           import android.widget.LinearLayout
           import android.widget.ScrollView
+          import android.widget.Switch
           import android.widget.TextView
+          import android.widget.Toast
 
           class MainActivity : Activity() {
-              private lateinit var root: LinearLayout
-
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  val sv = ScrollView(this)
-                  root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(dp(16), dp(32), dp(16), dp(16))
+                  val p = Prefs(this)
+                  val pad = (16 * resources.displayMetrics.density).toInt()
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(pad, pad, pad, pad)
+
+                  fun label(t: String) = TextView(this).apply { text = t; textSize = 16f; setPadding(0, pad / 2, 0, 0) }
+                  fun button(t: String, a: () -> Unit) = Button(this).apply { text = t; setOnClickListener { a() } }
+
+                  val names = EditText(this)
+                  names.hint = "Анна, Макс, Оля"
+                  names.setText(p.names)
+                  val msg = EditText(this)
+                  msg.setText(p.msg)
+
+                  val timeBtn = Button(this)
+                  fun upd() { timeBtn.text = "Время отправки: %02d:%02d".format(p.hour, p.minute) }
+                  upd()
+                  timeBtn.setOnClickListener {
+                      TimePickerDialog(this, { _, h, m ->
+                          p.hour = h; p.minute = m; upd(); Scheduler.schedule(this)
+                      }, p.hour, p.minute, true).show()
                   }
+
+                  val sw = Switch(this)
+                  sw.text = "Автопродление включено"
+                  sw.isChecked = p.enabled
+                  sw.setOnCheckedChangeListener { _, c ->
+                      p.names = names.text.toString()
+                      p.msg = msg.text.toString().ifEmpty { "🔥" }
+                      p.enabled = c
+                      Scheduler.schedule(this)
+                  }
+
+                  root.addView(label("Имена друзей в TikTok (через запятую, как в чате)"))
+                  root.addView(names)
+                  root.addView(label("Сообщение"))
+                  root.addView(msg)
+                  root.addView(timeBtn)
+                  root.addView(sw)
+                  root.addView(button("Сохранить") {
+                      p.names = names.text.toString()
+                      p.msg = msg.text.toString().ifEmpty { "🔥" }
+                      Scheduler.schedule(this)
+                      Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()
+                  })
+                  root.addView(label("Разрешения (один раз):"))
+                  root.addView(button("1. Включить службу спецвозможностей") {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  })
+                  root.addView(button("2. Показ поверх других окон") {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                  })
+                  root.addView(button("3. Точные будильники") {
+                      if (Build.VERSION.SDK_INT >= 31)
+                          startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+                  })
+                  root.addView(button("4. Отключить экономию батареи") {
+                      startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                  })
+                  root.addView(button("Тест сейчас") {
+                      p.names = names.text.toString()
+                      p.msg = msg.text.toString().ifEmpty { "🔥" }
+                      val s = StreakService.instance
+                      if (s == null) Toast.makeText(this, "Сначала включи службу спецвозможностей", Toast.LENGTH_LONG).show()
+                      else s.runStreak()
+                  })
+                  root.addView(label("Если служба серая/недоступна: Настройки → Приложения → Streak Keeper → ⋮ → «Разрешить ограниченные настройки»."))
+
+                  val sv = ScrollView(this)
                   sv.addView(root)
                   setContentView(sv)
               }
-
-              override fun onResume() {
-                  super.onResume()
-                  render()
-              }
-
-              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-              private fun render() {
-                  root.removeAllViews()
-                  root.addView(TextView(this).apply {
-                      text = "TinyTask для Android"
-                      textSize = 22f
-                      typeface = Typeface.DEFAULT_BOLD
-                  })
-                  root.addView(TextView(this).apply {
-                      text = "1. Нажми кнопку ниже и включи «TinyTask Recorder» в спец. возможностях.\n" +
-                          "2. На экране появится панель: ● запись/стоп, ▶ воспроизвести, ∞ повтор, ≡ перетащить.\n" +
-                          "3. Выйди в любое приложение, нажми ●, делай действия, нажми ■ — запись сохранится.\n" +
-                          "4. ▶ воспроизводит выбранную запись (выбрать можно в списке ниже)."
-                      setPadding(0, dp(12), 0, dp(12))
-                  })
-                  root.addView(Button(this).apply {
-                      text = "Открыть настройки спец. возможностей"
-                      setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                  })
-                  root.addView(TextView(this).apply {
-                      text = "Записи"
-                      textSize = 18f
-                      typeface = Typeface.DEFAULT_BOLD
-                      setPadding(0, dp(16), 0, dp(8))
-                  })
-
-                  val files = Store.list(this)
-                  val active = Store.active(this)
-                  if (files.isEmpty()) {
-                      root.addView(TextView(this).apply { text = "Пока нет записей" })
-                  }
-                  for (f in files) {
-                      val name = f.nameWithoutExtension
-                      val row = LinearLayout(this).apply {
-                          orientation = LinearLayout.HORIZONTAL
-                          gravity = Gravity.CENTER_VERTICAL
-                      }
-                      row.addView(TextView(this).apply {
-                          text = name + if (name == active) "  ✓" else ""
-                          layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                      })
-                      row.addView(Button(this).apply {
-                          text = "Выбрать"
-                          setOnClickListener { Store.setActive(this@MainActivity, name); render() }
-                      })
-                      row.addView(Button(this).apply {
-                          text = "Удалить"
-                          setOnClickListener { Store.delete(this@MainActivity, name); render() }
-                      })
-                      root.addView(row)
-                  }
-              }
           }
-          TT_EOF
-          mkdir -p app/src/main/java/com/example/tinytask
-          cat > app/src/main/java/com/example/tinytask/RecorderService.kt <<'TT_EOF'
-          package com.example.tinytask
+          EOF
 
-          import android.accessibilityservice.AccessibilityService
-          import android.accessibilityservice.GestureDescription
-          import android.graphics.Color
-          import android.graphics.Path
-          import android.graphics.PixelFormat
-          import android.graphics.drawable.GradientDrawable
-          import android.os.Handler
-          import android.os.Looper
-          import android.os.SystemClock
-          import android.view.Gravity
-          import android.view.MotionEvent
-          import android.view.View
-          import android.view.WindowManager
-          import android.view.accessibility.AccessibilityEvent
-          import android.widget.LinearLayout
-          import android.widget.TextView
-          import android.widget.Toast
-          import kotlin.math.abs
+      - name: Build
+        run: gradle assembleDebug --no-daemon
 
-          class RecorderService : AccessibilityService() {
-
-              private enum class State { IDLE, RECORDING, PLAYING }
-
-              private lateinit var wm: WindowManager
-              private val h = Handler(Looper.getMainLooper())
-
-              private var state = State.IDLE
-              private var loop = false
-
-              // panel
-              private var panel: LinearLayout? = null
-              private lateinit var panelLp: WindowManager.LayoutParams
-              private lateinit var recBtn: TextView
-              private lateinit var playBtn: TextView
-              private lateinit var loopBtn: TextView
-
-              // recording
-              private var overlay: View? = null
-              private var overlayLp: WindowManager.LayoutParams? = null
-              private val recorded = ArrayList<Stroke>()
-              private var lastEnd = 0L
-              private var downT = 0L
-              private var cur: MutableList<Pt>? = null
-
-              // playback
-              private var playToken = 0
-              private var playList: List<Stroke> = emptyList()
-
-              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
-
-              override fun onServiceConnected() {
-                  super.onServiceConnected()
-                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
-                  buildPanel()
-              }
-
-              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
-              override fun onInterrupt() {}
-
-              override fun onUnbind(intent: android.content.Intent?): Boolean {
-                  cleanup()
-                  return super.onUnbind(intent)
-              }
-
-              override fun onDestroy() {
-                  cleanup()
-                  super.onDestroy()
-              }
-
-              private fun cleanup() {
-                  playToken++
-                  h.removeCallbacksAndMessages(null)
-                  removeOverlay()
-                  try { panel?.let { wm.removeView(it) } } catch (_: Exception) {}
-                  panel = null
-              }
-
-              // ---------- UI panel ----------
-
-              private fun btn(t: String, color: Int) = TextView(this).apply {
-                  text = t
-                  textSize = 22f
-                  setTextColor(color)
-                  gravity = Gravity.CENTER
-                  setPadding(dp(14), dp(8), dp(14), dp(8))
-              }
-
-              private fun buildPanel() {
-                  val bg = GradientDrawable().apply {
-                      setColor(0xCC202020.toInt())
-                      cornerRadius = dp(24).toFloat()
-                  }
-                  val p = LinearLayout(this).apply {
-                      orientation = LinearLayout.HORIZONTAL
-                      background = bg
-                      gravity = Gravity.CENTER_VERTICAL
-                  }
-                  val handle = btn("≡", Color.LTGRAY)
-                  recBtn = btn("●", Color.RED)
-                  playBtn = btn("▶", Color.GREEN)
-                  loopBtn = btn("∞", Color.GRAY)
-                  p.addView(handle); p.addView(recBtn); p.addView(playBtn); p.addView(loopBtn)
-
-                  panelLp = WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.WRAP_CONTENT,
-                      WindowManager.LayoutParams.WRAP_CONTENT,
-                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                      PixelFormat.TRANSLUCENT
-                  ).apply {
-                      gravity = Gravity.TOP or Gravity.START
-                      x = dp(8); y = dp(120)
-                  }
-
-                  var sx = 0f; var sy = 0f; var ox = 0; var oy = 0
-                  handle.setOnTouchListener { _, e ->
-                      when (e.actionMasked) {
-                          MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = panelLp.x; oy = panelLp.y }
-                          MotionEvent.ACTION_MOVE -> {
-                              panelLp.x = ox + (e.rawX - sx).toInt()
-                              panelLp.y = oy + (e.rawY - sy).toInt()
-                              try { wm.updateViewLayout(p, panelLp) } catch (_: Exception) {}
-                          }
-                      }
-                      true
-                  }
-                  recBtn.setOnClickListener {
-                      when (state) {
-                          State.RECORDING -> stopRecording()
-                          State.PLAYING -> { stopPlay(); startRecording() }
-                          State.IDLE -> startRecording()
-                      }
-                  }
-                  playBtn.setOnClickListener {
-                      when (state) {
-                          State.PLAYING -> stopPlay()
-                          State.RECORDING -> { stopRecording(); startPlay() }
-                          State.IDLE -> startPlay()
-                      }
-                  }
-                  loopBtn.setOnClickListener { loop = !loop; updateUi() }
-
-                  panel = p
-                  wm.addView(p, panelLp)
-                  updateUi()
-              }
-
-              private fun updateUi() {
-                  recBtn.text = if (state == State.RECORDING) "■" else "●"
-                  playBtn.text = if (state == State.PLAYING) "■" else "▶"
-                  loopBtn.setTextColor(if (loop) Color.GREEN else Color.GRAY)
-              }
-
-              private fun bringPanelToFront() {
-                  val p = panel ?: return
-                  try { wm.removeView(p) } catch (_: Exception) {}
-                  try { wm.addView(p, panelLp) } catch (_: Exception) {}
-              }
-
-              // ---------- Recording ----------
-
-              private fun startRecording() {
-                  state = State.RECORDING
-                  recorded.clear()
-                  cur = null
-                  lastEnd = SystemClock.uptimeMillis()
-
-                  val v = object : View(this) {
-                      override fun onTouchEvent(e: MotionEvent): Boolean {
-                          handleTouch(e)
-                          return true
-                      }
-                  }
-                  v.setBackgroundColor(0x0DFF0000)
-                  val lp = WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.MATCH_PARENT,
-                      WindowManager.LayoutParams.MATCH_PARENT,
-                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                      PixelFormat.TRANSLUCENT
-                  )
-                  overlay = v
-                  overlayLp = lp
-                  wm.addView(v, lp)
-                  bringPanelToFront()
-                  updateUi()
-                  toast("Запись пошла")
-              }
-
-              private fun handleTouch(e: MotionEvent) {
-                  when (e.actionMasked) {
-                      MotionEvent.ACTION_DOWN -> {
-                          downT = e.eventTime
-                          cur = mutableListOf(Pt(0, e.rawX, e.rawY))
-                      }
-                      MotionEvent.ACTION_MOVE -> {
-                          val c = cur ?: return
-                          val dt = e.eventTime - downT
-                          if (dt - c.last().dt >= 16) c.add(Pt(dt, e.rawX, e.rawY))
-                      }
-                      MotionEvent.ACTION_UP -> {
-                          val c = cur ?: return
-                          cur = null
-                          val dt = e.eventTime - downT
-                          c.add(Pt(dt, e.rawX, e.rawY))
-                          val s = Stroke(downT - lastEnd, maxOf(dt, 50L), c)
-                          lastEnd = e.eventTime
-                          recorded.add(s)
-                          // пропускаем это же действие в приложение под оверлеем
-                          setOverlayTouchable(false)
-                          dispatch(s) { setOverlayTouchable(true) }
-                      }
-                      MotionEvent.ACTION_CANCEL -> cur = null
-                  }
-              }
-
-              private fun setOverlayTouchable(on: Boolean) {
-                  val v = overlay ?: return
-                  val lp = overlayLp ?: return
-                  lp.flags = if (on) lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-                  else lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                  try { wm.updateViewLayout(v, lp) } catch (_: Exception) {}
-              }
-
-              private fun removeOverlay() {
-                  overlay?.let { try { wm.removeView(it) } catch (_: Exception) {} }
-                  overlay = null
-                  overlayLp = null
-              }
-
-              private fun stopRecording() {
-                  removeOverlay()
-                  state = State.IDLE
-                  updateUi()
-                  if (recorded.isEmpty()) {
-                      toast("Пусто, запись не сохранена")
-                  } else {
-                      val name = Store.save(this, recorded)
-                      toast("Сохранено: $name (${recorded.size} действий)")
-                  }
-              }
-
-              // ---------- Playback ----------
-
-              private fun startPlay() {
-                  val name = Store.active(this)
-                  val list = if (name != null) Store.load(this, name) else emptyList()
-                  if (list.isEmpty()) {
-                      toast("Нет записей. Сначала запиши (●)")
-                      return
-                  }
-                  playList = list
-                  state = State.PLAYING
-                  playToken++
-                  updateUi()
-                  runFrom(0, playToken)
-              }
-
-              private fun runFrom(i: Int, token: Int) {
-                  if (token != playToken) return
-                  if (i >= playList.size) {
-                      if (loop) h.postDelayed({ runFrom(0, token) }, 300) else stopPlay()
-                      return
-                  }
-                  val s = playList[i]
-                  h.postDelayed({
-                      if (token != playToken) return@postDelayed
-                      dispatch(s) { runFrom(i + 1, token) }
-                  }, maxOf(s.gap, 0L))
-              }
-
-              private fun stopPlay() {
-                  playToken++
-                  h.removeCallbacksAndMessages(null)
-                  if (state == State.PLAYING) state = State.IDLE
-                  updateUi()
-              }
-
-              // ---------- Gesture injection ----------
-
-              private fun pathOf(s: Stroke): Path {
-                  val first = s.pts.first()
-                  val path = Path()
-                  path.moveTo(first.x, first.y)
-                  val moved = s.pts.any { abs(it.x - first.x) > 8f || abs(it.y - first.y) > 8f }
-                  if (moved) for (i in 1 until s.pts.size) path.lineTo(s.pts[i].x, s.pts[i].y)
-                  return path
-              }
-
-              private fun dispatch(s: Stroke, onDone: () -> Unit) {
-                  val dur = s.dur.coerceIn(1L, 60000L)
-                  val g = GestureDescription.Builder()
-                      .addStroke(GestureDescription.StrokeDescription(pathOf(s), 0, dur))
-                      .build()
-                  val ok = dispatchGesture(g, object : GestureResultCallback() {
-                      override fun onCompleted(gestureDescription: GestureDescription?) { onDone() }
-                      override fun onCancelled(gestureDescription: GestureDescription?) { onDone() }
-                  }, null)
-                  if (!ok) onDone()
-              }
-          }
-          TT_EOF
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.7"
-      - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: TinyTask-debug-apk
+          name: app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
