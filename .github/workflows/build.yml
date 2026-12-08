@@ -12,10 +12,10 @@ jobs:
         run: |
           cat > settings.gradle.kts << 'EOF_FILE'
           pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
+              repositories { google(); maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }; mavenCentral(); gradlePluginPortal() }
           }
           dependencyResolutionManagement {
-              repositories { google(); mavenCentral() }
+              repositories { google(); maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }; mavenCentral() }
           }
           rootProject.name = "RobloxWatch"
           include(":app")
@@ -385,7 +385,7 @@ jobs:
           gradle-version: 8.7
 
       - name: Build APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon || (sleep 30 && gradle assembleDebug --no-daemon)
 
       - uses: actions/upload-artifact@v4
         with:
