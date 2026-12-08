@@ -82,6 +82,8 @@ jobs:
                       </intent-filter>
                   </activity>
 
+                  <activity android:name=".LoginActivity" android:exported="false" />
+
                   <service
                       android:name=".WatchService"
                       android:exported="false"
@@ -258,7 +260,7 @@ jobs:
                       } catch (e: InterruptedException) {
                           return
                       } catch (e: RobloxException) {
-                          setStatus(if (e.code == 401) "Нужен .ROBLOSECURITY cookie (401)" else "Ошибка ${e.code}")
+                          setStatus(if (e.code == 401) "Нужно войти в Roblox (401)" else "Ошибка ${e.code}")
                           delay = 60_000L
                       } catch (e: Exception) {
                           setStatus("Нет связи с Roblox")
@@ -289,6 +291,37 @@ jobs:
           }
           EOF_FILE
           mkdir -p app/src/main/java/com/example/robloxwatch
+          cat > app/src/main/java/com/example/robloxwatch/LoginActivity.kt << 'EOF_FILE'
+          package com.example.robloxwatch
+
+          import android.app.Activity
+          import android.os.Bundle
+          import android.webkit.CookieManager
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.Toast
+
+          class LoginActivity : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val wv = WebView(this)
+                  wv.settings.javaScriptEnabled = true
+                  wv.settings.domStorageEnabled = true
+                  wv.webViewClient = object : WebViewClient() {
+                      override fun onPageFinished(view: WebView?, url: String?) {
+                          val c = CookieManager.getInstance().getCookie("https://www.roblox.com") ?: return
+                          val m = Regex("ROBLOSECURITY=([^;]+)").find(c) ?: return
+                          getSharedPreferences("w", MODE_PRIVATE).edit().putString("cookie", m.groupValues[1]).apply()
+                          Toast.makeText(this@LoginActivity, "Вход выполнен", Toast.LENGTH_SHORT).show()
+                          finish()
+                      }
+                  }
+                  setContentView(wv)
+                  wv.loadUrl("https://www.roblox.com/login")
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/robloxwatch
           cat > app/src/main/java/com/example/robloxwatch/MainActivity.kt << 'EOF_FILE'
           package com.example.robloxwatch
 
@@ -297,12 +330,13 @@ jobs:
           import android.content.Intent
           import android.os.Build
           import android.os.Bundle
-          import android.text.InputType
+          import android.webkit.CookieManager
           import android.widget.*
 
           class MainActivity : Activity() {
 
               private val switches = ArrayList<Switch>()
+              private lateinit var status: TextView
 
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -337,22 +371,18 @@ jobs:
                       root.addView(sw)
                   }
 
-                  root.addView(TextView(this).apply {
-                      text = "Cookie .ROBLOSECURITY (нужен, чтобы Roblox отдавал статус друзей). Хранится только на телефоне."
-                      setPadding(0, dp(16), 0, dp(4))
-                  })
-                  val cookie = EditText(this).apply {
-                      inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                      setText(prefs.getString("cookie", ""))
-                      hint = "cookie"
-                  }
-                  root.addView(cookie)
+                  status = TextView(this).apply { setPadding(0, dp(24), 0, dp(8)) }
+                  root.addView(status)
                   root.addView(Button(this).apply {
-                      text = "Сохранить cookie"
+                      text = "Войти в Roblox"
+                      setOnClickListener { startActivity(Intent(this@MainActivity, LoginActivity::class.java)) }
+                  })
+                  root.addView(Button(this).apply {
+                      text = "Выйти из Roblox"
                       setOnClickListener {
-                          prefs.edit().putString("cookie", cookie.text.toString().trim()).apply()
-                          Toast.makeText(this@MainActivity, "Сохранено", Toast.LENGTH_SHORT).show()
-                          sync()
+                          prefs.edit().remove("cookie").apply()
+                          CookieManager.getInstance().removeAllCookies(null)
+                          refresh()
                       }
                   })
                   setContentView(ScrollView(this).apply { addView(root) })
@@ -360,10 +390,16 @@ jobs:
 
               override fun onResume() {
                   super.onResume()
+                  refresh()
+              }
+
+              private fun refresh() {
                   val prefs = getSharedPreferences("w", MODE_PRIVATE)
                   WatchService.NAMES.forEachIndexed { i, name ->
                       switches.getOrNull(i)?.isChecked = prefs.getBoolean("on_$name", false)
                   }
+                  val logged = !prefs.getString("cookie", "").isNullOrBlank()
+                  status.text = if (logged) "Roblox: вход выполнен" else "Roblox: нужно войти в аккаунт"
               }
 
               private fun sync() {
