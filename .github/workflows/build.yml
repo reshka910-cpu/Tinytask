@@ -1,58 +1,47 @@
 name: Build APK
-on: [push, workflow_dispatch]
-
+on:
+  push:
+  workflow_dispatch:
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
-
-      - name: Generate project
+      - name: Generate Android project
         run: |
-          mkdir -p app/src/main/java/com/streak/keeper app/src/main/res/xml app/src/main/res/values
-
-          cat > settings.gradle.kts <<'EOF'
+          cat > settings.gradle.kts << 'EOF_FILE'
           pluginManagement {
               repositories { google(); mavenCentral(); gradlePluginPortal() }
           }
           dependencyResolutionManagement {
               repositories { google(); mavenCentral() }
           }
-          rootProject.name = "StreakKeeper"
+          rootProject.name = "RobloxWatch"
           include(":app")
-          EOF
-
-          cat > build.gradle.kts <<'EOF'
+          EOF_FILE
+          cat > build.gradle.kts << 'EOF_FILE'
           plugins {
               id("com.android.application") version "8.5.2" apply false
               id("org.jetbrains.kotlin.android") version "1.9.24" apply false
           }
-          EOF
-
-          cat > gradle.properties <<'EOF'
+          EOF_FILE
+          cat > gradle.properties << 'EOF_FILE'
           org.gradle.jvmargs=-Xmx2g
-          android.useAndroidX=false
-          EOF
-
-          cat > app/build.gradle.kts <<'EOF'
+          android.useAndroidX=true
+          EOF_FILE
+          mkdir -p app
+          cat > app/build.gradle.kts << 'EOF_FILE'
           plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
           }
+
           android {
-              namespace = "com.streak.keeper"
+              namespace = "com.example.robloxwatch"
               compileSdk = 34
               defaultConfig {
-                  applicationId = "com.streak.keeper"
+                  applicationId = "com.example.robloxwatch"
                   minSdk = 26
                   targetSdk = 34
                   versionCode = 1
@@ -64,374 +53,341 @@ jobs:
               }
               kotlinOptions { jvmTarget = "17" }
           }
-          EOF
-
-          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          EOF_FILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml << 'EOF_FILE'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.WAKE_LOCK"/>
-              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
-              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
-              <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
-              <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
               <queries>
-                  <package android:name="com.zhiliaoapp.musically"/>
-                  <package android:name="com.ss.android.ugc.trill"/>
+                  <package android:name="com.roblox.client" />
               </queries>
 
-              <application android:label="Streak Keeper"
+              <application
+                  android:allowBackup="false"
+                  android:icon="@android:drawable/ic_dialog_info"
+                  android:label="Roblox Watch"
                   android:theme="@android:style/Theme.DeviceDefault.Light">
+
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
 
-                  <receiver android:name=".AlarmReceiver" android:exported="false">
-                      <intent-filter>
-                          <action android:name="android.intent.action.BOOT_COMPLETED"/>
-                      </intent-filter>
-                  </receiver>
-
-                  <service android:name=".StreakService"
-                      android:exported="true"
-                      android:label="Streak Keeper"
-                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-                      <intent-filter>
-                          <action android:name="android.accessibilityservice.AccessibilityService"/>
-                      </intent-filter>
-                      <meta-data android:name="android.accessibilityservice"
-                          android:resource="@xml/accessibility_config"/>
-                  </service>
+                  <service
+                      android:name=".WatchService"
+                      android:exported="false"
+                      android:foregroundServiceType="dataSync" />
               </application>
           </manifest>
-          EOF
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/robloxwatch
+          cat > app/src/main/java/com/example/robloxwatch/Roblox.kt << 'EOF_FILE'
+          package com.example.robloxwatch
 
-          cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeWindowStateChanged"
-              android:accessibilityFeedbackType="feedbackGeneric"
-              android:canRetrieveWindowContent="true"
-              android:packageNames="com.zhiliaoapp.musically,com.ss.android.ugc.trill"
-              android:notificationTimeout="100"
-              android:description="@string/desc"/>
-          EOF
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
 
-          cat > app/src/main/res/values/strings.xml <<'EOF'
-          <resources>
-              <string name="desc">Автоматически отправляет сообщения в TikTok для продления огоньков</string>
-          </resources>
-          EOF
+          class RobloxException(val code: Int, msg: String) : Exception(msg)
 
-          cat > app/src/main/java/com/streak/keeper/Prefs.kt <<'EOF'
-          package com.streak.keeper
+          object Roblox {
+              private fun post(url: String, body: JSONObject, cookie: String): String {
+                  val c = URL(url).openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.connectTimeout = 15000
+                  c.readTimeout = 15000
+                  c.doOutput = true
+                  c.setRequestProperty("Content-Type", "application/json")
+                  c.setRequestProperty("Accept", "application/json")
+                  if (cookie.isNotBlank()) c.setRequestProperty("Cookie", ".ROBLOSECURITY=$cookie")
+                  c.outputStream.use { it.write(body.toString().toByteArray()) }
+                  val code = c.responseCode
+                  val text = (if (code in 200..299) c.inputStream else c.errorStream)
+                      ?.bufferedReader()?.use { it.readText() } ?: ""
+                  if (code !in 200..299) throw RobloxException(code, "HTTP $code")
+                  return text
+              }
 
-          import android.content.Context
-
-          class Prefs(c: Context) {
-              private val sp = c.getSharedPreferences("p", Context.MODE_PRIVATE)
-              var names: String
-                  get() = sp.getString("names", "") ?: ""
-                  set(v) = sp.edit().putString("names", v).apply()
-              var msg: String
-                  get() = sp.getString("msg", "🔥") ?: "🔥"
-                  set(v) = sp.edit().putString("msg", v).apply()
-              var hour: Int
-                  get() = sp.getInt("h", 12)
-                  set(v) = sp.edit().putInt("h", v).apply()
-              var minute: Int
-                  get() = sp.getInt("m", 0)
-                  set(v) = sp.edit().putInt("m", v).apply()
-              var enabled: Boolean
-                  get() = sp.getBoolean("en", false)
-                  set(v) = sp.edit().putBoolean("en", v).apply()
-          }
-          EOF
-
-          cat > app/src/main/java/com/streak/keeper/Scheduler.kt <<'EOF'
-          package com.streak.keeper
-
-          import android.app.AlarmManager
-          import android.app.PendingIntent
-          import android.content.Context
-          import android.content.Intent
-          import android.os.Build
-          import java.util.Calendar
-
-          object Scheduler {
-              private fun pending(c: Context) = PendingIntent.getBroadcast(
-                  c, 1, Intent(c, AlarmReceiver::class.java).setAction("run"),
-                  PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-              )
-
-              fun schedule(c: Context) {
-                  val p = Prefs(c)
-                  val am = c.getSystemService(AlarmManager::class.java)
-                  val pi = pending(c)
-                  if (!p.enabled) { am.cancel(pi); return }
-                  val cal = Calendar.getInstance().apply {
-                      set(Calendar.HOUR_OF_DAY, p.hour)
-                      set(Calendar.MINUTE, p.minute)
-                      set(Calendar.SECOND, 0)
-                      set(Calendar.MILLISECOND, 0)
-                      if (timeInMillis <= System.currentTimeMillis() + 1000) add(Calendar.DAY_OF_YEAR, 1)
+              fun resolveIds(names: List<String>): Map<String, Long> {
+                  val body = JSONObject().put("usernames", JSONArray(names)).put("excludeBannedUsers", false)
+                  val data = JSONObject(post("https://users.roblox.com/v1/usernames/users", body, "")).getJSONArray("data")
+                  val res = HashMap<String, Long>()
+                  for (i in 0 until data.length()) {
+                      val o = data.getJSONObject(i)
+                      res[o.getString("requestedUsername").lowercase()] = o.getLong("id")
                   }
-                  if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms())
-                      am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
-                  else
-                      am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                  return res
+              }
+
+              data class Presence(val userId: Long, val type: Int, val location: String)
+
+              fun presences(ids: List<Long>, cookie: String): List<Presence> {
+                  val body = JSONObject().put("userIds", JSONArray(ids))
+                  val arr = JSONObject(post("https://presence.roblox.com/v1/presence/users", body, cookie))
+                      .getJSONArray("userPresences")
+                  return (0 until arr.length()).map {
+                      val o = arr.getJSONObject(it)
+                      Presence(o.getLong("userId"), o.optInt("userPresenceType", 0), o.optString("lastLocation", ""))
+                  }
               }
           }
-          EOF
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/robloxwatch
+          cat > app/src/main/java/com/example/robloxwatch/WatchService.kt << 'EOF_FILE'
+          package com.example.robloxwatch
 
-          cat > app/src/main/java/com/streak/keeper/AlarmReceiver.kt <<'EOF'
-          package com.streak.keeper
-
-          import android.content.BroadcastReceiver
+          import android.app.*
           import android.content.Context
           import android.content.Intent
-
-          class AlarmReceiver : BroadcastReceiver() {
-              override fun onReceive(c: Context, i: Intent) {
-                  Scheduler.schedule(c)
-                  if (i.action == "run") StreakService.instance?.runStreak()
-              }
-          }
-          EOF
-
-          cat > app/src/main/java/com/streak/keeper/StreakService.kt <<'EOF'
-          package com.streak.keeper
-
-          import android.accessibilityservice.AccessibilityService
-          import android.content.Intent
-          import android.os.Build
-          import android.os.Bundle
+          import android.net.ConnectivityManager
+          import android.net.NetworkCapabilities
+          import android.os.IBinder
           import android.os.PowerManager
-          import android.view.accessibility.AccessibilityEvent
-          import android.view.accessibility.AccessibilityNodeInfo
-          import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 
-          class StreakService : AccessibilityService() {
-              companion object {
-                  @Volatile var instance: StreakService? = null
-                  val PKGS = listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
-                  val INBOX = listOf("inbox", "входящие", "сообщения", "messages")
-                  val SEND = listOf("send", "отправить")
-              }
-
+          class WatchService : Service() {
               @Volatile private var running = false
+              private var thread: Thread? = null
+              private val wasInGame = HashMap<Long, Boolean>()
 
-              override fun onServiceConnected() { instance = this }
-              override fun onUnbind(intent: Intent?): Boolean { instance = null; return super.onUnbind(intent) }
-              override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
-              override fun onInterrupt() {}
+              override fun onBind(i: Intent?): IBinder? = null
 
-              fun runStreak() {
-                  if (running) return
-                  running = true
-                  Thread {
-                      val pm = getSystemService(PowerManager::class.java)
-                      @Suppress("DEPRECATION")
-                      val wl = pm.newWakeLock(
-                          PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
-                          "streak:wl"
-                      )
-                      wl.acquire(5 * 60 * 1000L)
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val nm = getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(NotificationChannel("watch", "Работа слежения", NotificationManager.IMPORTANCE_LOW))
+                  nm.createNotificationChannel(NotificationChannel("alerts", "Друг зашёл в игру", NotificationManager.IMPORTANCE_HIGH))
+
+                  if (intent?.action == "STOP") {
+                      val p = getSharedPreferences("w", MODE_PRIVATE).edit()
+                      NAMES.forEach { p.putBoolean("on_$it", false) }
+                      p.apply()
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+
+                  startForeground(1, statusNotification("Слежу за друзьями…"))
+                  if (!running) {
+                      running = true
+                      thread = Thread { loop() }.also { it.start() }
+                  }
+                  return START_STICKY
+              }
+
+              override fun onDestroy() {
+                  running = false
+                  thread?.interrupt()
+                  super.onDestroy()
+              }
+
+              private fun statusNotification(text: String): Notification {
+                  val stop = PendingIntent.getService(
+                      this, 0, Intent(this, WatchService::class.java).setAction("STOP"),
+                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+                  return Notification.Builder(this, "watch")
+                      .setSmallIcon(android.R.drawable.ic_dialog_info)
+                      .setContentTitle("Roblox Watch")
+                      .setContentText(text)
+                      .setOngoing(true)
+                      .addAction(Notification.Action.Builder(null, "Выключить всё", stop).build())
+                      .build()
+              }
+
+              private var lastStatus = ""
+              private fun setStatus(text: String) {
+                  if (text == lastStatus) return
+                  lastStatus = text
+                  getSystemService(NotificationManager::class.java).notify(1, statusNotification(text))
+              }
+
+              private fun hasNetwork(): Boolean {
+                  val cm = getSystemService(ConnectivityManager::class.java)
+                  val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+                  return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+              }
+
+              private fun loop() {
+                  val prefs = getSharedPreferences("w", Context.MODE_PRIVATE)
+                  val pm = getSystemService(PowerManager::class.java)
+                  val ids = HashMap<String, Long>()
+                  NAMES.forEach { n ->
+                      val v = prefs.getLong("id_$n", 0L)
+                      if (v != 0L) ids[n] = v
+                  }
+
+                  while (running) {
+                      var delay = if (pm.isInteractive) 15_000L else 40_000L
                       try {
-                          doRun()
+                          if (NAMES.none { prefs.getBoolean("on_$it", false) }) { stopSelf(); return }
+
+                          if (!hasNetwork()) {
+                              setStatus("Нет сети, жду")
+                              delay = 60_000L
+                          } else {
+                              if (ids.size < NAMES.size) {
+                                  val r = Roblox.resolveIds(NAMES)
+                                  NAMES.forEach { n ->
+                                      r[n.lowercase()]?.let {
+                                          ids[n] = it
+                                          prefs.edit().putLong("id_$n", it).apply()
+                                      }
+                                  }
+                              }
+                              val cookie = prefs.getString("cookie", "") ?: ""
+                              val result = Roblox.presences(ids.values.toList(), cookie)
+                              for (p in result) {
+                                  val name = NAMES.firstOrNull { ids[it] == p.userId } ?: continue
+                                  val inGame = p.type == 2
+                                  val before = wasInGame[p.userId]
+                                  if (inGame && before == false && prefs.getBoolean("on_$name", false)) {
+                                      alert(name, p.location, NAMES.indexOf(name))
+                                  }
+                                  wasInGame[p.userId] = inGame
+                              }
+                              setStatus("Слежу за друзьями")
+                          }
+                      } catch (e: InterruptedException) {
+                          return
+                      } catch (e: RobloxException) {
+                          setStatus(if (e.code == 401) "Нужен .ROBLOSECURITY cookie (401)" else "Ошибка ${e.code}")
+                          delay = 60_000L
                       } catch (e: Exception) {
-                      } finally {
-                          if (wl.isHeld) wl.release()
-                          running = false
+                          setStatus("Нет связи с Roblox")
+                          delay = 60_000L
                       }
-                  }.start()
+                      try { Thread.sleep(delay) } catch (e: InterruptedException) { return }
+                  }
               }
 
-              private fun doRun() {
-                  val p = Prefs(this)
-                  val names = p.names.split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }
-                  if (names.isEmpty()) return
-                  val pkg = PKGS.firstOrNull { packageManager.getLaunchIntentForPackage(it) != null } ?: return
-                  val launch = packageManager.getLaunchIntentForPackage(pkg)!!
-                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                  sleep(1500)
-                  startActivity(launch)
-                  sleep(9000)
-                  for (n in names) {
-                      try { sendTo(n, p.msg) } catch (e: Exception) {}
-                  }
-                  performGlobalAction(GLOBAL_ACTION_HOME)
+              private fun alert(name: String, place: String, idx: Int) {
+                  val launch = packageManager.getLaunchIntentForPackage("com.roblox.client")
+                      ?: Intent(this, MainActivity::class.java)
+                  val pi = PendingIntent.getActivity(this, idx, launch, PendingIntent.FLAG_IMMUTABLE)
+                  val text = if (place.isNotBlank()) "$name зашёл в игру: $place" else "$name зашёл в игру"
+                  val n = Notification.Builder(this, "alerts")
+                      .setSmallIcon(android.R.drawable.ic_dialog_info)
+                      .setContentTitle("Roblox")
+                      .setContentText(text)
+                      .setContentIntent(pi)
+                      .setAutoCancel(true)
+                      .build()
+                  getSystemService(NotificationManager::class.java).notify(100 + idx, n)
               }
 
-              private fun sendTo(name: String, msg: String) {
-                  // 1. вкладка «Входящие»
-                  for (t in 0..2) {
-                      val tab = find(rootInActiveWindow) { n -> labels(n).any { l -> INBOX.any { l.equals(it, true) } } }
-                      if (tab != null && click(tab)) break
-                      sleep(1500)
-                  }
-                  sleep(2000)
-                  // 2. нужный чат
-                  var chat: AccessibilityNodeInfo? = null
-                  for (t in 0..4) {
-                      chat = find(rootInActiveWindow) { n -> labels(n).any { it.contains(name, true) } }
-                      if (chat != null) break
-                      find(rootInActiveWindow) { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                      sleep(1500)
-                  }
-                  if (chat == null || !click(chat)) return
-                  sleep(3000)
-                  // 3. ввод и отправка
-                  val et = find(rootInActiveWindow) { it.isEditable } ?: run { back(2); return }
-                  val args = Bundle().apply {
-                      putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, msg)
-                  }
-                  et.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                  sleep(1000)
-                  val send = find(rootInActiveWindow) { n -> labels(n).any { l -> SEND.any { l.equals(it, true) } } }
-                  if (send == null || !click(send)) {
-                      if (Build.VERSION.SDK_INT >= 30)
-                          find(rootInActiveWindow) { it.isEditable }?.performAction(AccessibilityAction.ACTION_IME_ENTER.id)
-                  }
-                  sleep(2000)
-                  back(2)
-                  sleep(1500)
-              }
-
-              private fun back(n: Int) { repeat(n) { performGlobalAction(GLOBAL_ACTION_BACK); sleep(800) } }
-
-              private fun sleep(ms: Long) {
-                  try { Thread.sleep(ms) } catch (e: InterruptedException) {}
-              }
-
-              private fun labels(n: AccessibilityNodeInfo): List<String> =
-                  listOfNotNull(n.text?.toString(), n.contentDescription?.toString())
-
-              private fun find(n: AccessibilityNodeInfo?, ok: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
-                  if (n == null) return null
-                  if (ok(n)) return n
-                  for (i in 0 until n.childCount) {
-                      val r = find(n.getChild(i), ok)
-                      if (r != null) return r
-                  }
-                  return null
-              }
-
-              private fun click(n: AccessibilityNodeInfo): Boolean {
-                  var c: AccessibilityNodeInfo? = n
-                  while (c != null) {
-                      if (c.isClickable && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                      c = c.parent
-                  }
-                  return false
+              companion object {
+                  val NAMES = listOf("Dominikio96", "Sidkap6")
               }
           }
-          EOF
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/robloxwatch
+          cat > app/src/main/java/com/example/robloxwatch/MainActivity.kt << 'EOF_FILE'
+          package com.example.robloxwatch
 
-          cat > app/src/main/java/com/streak/keeper/MainActivity.kt <<'EOF'
-          package com.streak.keeper
-
+          import android.Manifest
           import android.app.Activity
-          import android.app.TimePickerDialog
           import android.content.Intent
-          import android.net.Uri
           import android.os.Build
           import android.os.Bundle
-          import android.provider.Settings
-          import android.widget.Button
-          import android.widget.EditText
-          import android.widget.LinearLayout
-          import android.widget.ScrollView
-          import android.widget.Switch
-          import android.widget.TextView
-          import android.widget.Toast
+          import android.text.InputType
+          import android.widget.*
 
           class MainActivity : Activity() {
+
+              private val switches = ArrayList<Switch>()
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  val p = Prefs(this)
-                  val pad = (16 * resources.displayMetrics.density).toInt()
-                  val root = LinearLayout(this)
-                  root.orientation = LinearLayout.VERTICAL
-                  root.setPadding(pad, pad, pad, pad)
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                  }
+                  val prefs = getSharedPreferences("w", MODE_PRIVATE)
 
-                  fun label(t: String) = TextView(this).apply { text = t; textSize = 16f; setPadding(0, pad / 2, 0, 0) }
-                  fun button(t: String, a: () -> Unit) = Button(this).apply { text = t; setOnClickListener { a() } }
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(20), dp(40), dp(20), dp(20))
+                  }
+                  root.addView(TextView(this).apply {
+                      text = "Уведомлять, когда друг зашёл в игру"
+                      textSize = 20f
+                  })
 
-                  val names = EditText(this)
-                  names.hint = "Анна, Макс, Оля"
-                  names.setText(p.names)
-                  val msg = EditText(this)
-                  msg.setText(p.msg)
-
-                  val timeBtn = Button(this)
-                  fun upd() { timeBtn.text = "Время отправки: %02d:%02d".format(p.hour, p.minute) }
-                  upd()
-                  timeBtn.setOnClickListener {
-                      TimePickerDialog(this, { _, h, m ->
-                          p.hour = h; p.minute = m; upd(); Scheduler.schedule(this)
-                      }, p.hour, p.minute, true).show()
+                  WatchService.NAMES.forEach { name ->
+                      val sw = Switch(this).apply {
+                          text = name
+                          textSize = 18f
+                          isChecked = prefs.getBoolean("on_$name", false)
+                          setPadding(0, dp(16), 0, dp(16))
+                          setOnCheckedChangeListener { _, on ->
+                              prefs.edit().putBoolean("on_$name", on).apply()
+                              sync()
+                          }
+                      }
+                      switches.add(sw)
+                      root.addView(sw)
                   }
 
-                  val sw = Switch(this)
-                  sw.text = "Автопродление включено"
-                  sw.isChecked = p.enabled
-                  sw.setOnCheckedChangeListener { _, c ->
-                      p.names = names.text.toString()
-                      p.msg = msg.text.toString().ifEmpty { "🔥" }
-                      p.enabled = c
-                      Scheduler.schedule(this)
+                  root.addView(TextView(this).apply {
+                      text = "Cookie .ROBLOSECURITY (нужен, чтобы Roblox отдавал статус друзей). Хранится только на телефоне."
+                      setPadding(0, dp(16), 0, dp(4))
+                  })
+                  val cookie = EditText(this).apply {
+                      inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                      setText(prefs.getString("cookie", ""))
+                      hint = "cookie"
                   }
+                  root.addView(cookie)
+                  root.addView(Button(this).apply {
+                      text = "Сохранить cookie"
+                      setOnClickListener {
+                          prefs.edit().putString("cookie", cookie.text.toString().trim()).apply()
+                          Toast.makeText(this@MainActivity, "Сохранено", Toast.LENGTH_SHORT).show()
+                          sync()
+                      }
+                  })
+                  setContentView(ScrollView(this).apply { addView(root) })
+              }
 
-                  root.addView(label("Имена друзей в TikTok (через запятую, как в чате)"))
-                  root.addView(names)
-                  root.addView(label("Сообщение"))
-                  root.addView(msg)
-                  root.addView(timeBtn)
-                  root.addView(sw)
-                  root.addView(button("Сохранить") {
-                      p.names = names.text.toString()
-                      p.msg = msg.text.toString().ifEmpty { "🔥" }
-                      Scheduler.schedule(this)
-                      Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()
-                  })
-                  root.addView(label("Разрешения (один раз):"))
-                  root.addView(button("1. Включить службу спецвозможностей") {
-                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                  })
-                  root.addView(button("2. Показ поверх других окон") {
-                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                  })
-                  root.addView(button("3. Точные будильники") {
-                      if (Build.VERSION.SDK_INT >= 31)
-                          startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
-                  })
-                  root.addView(button("4. Отключить экономию батареи") {
-                      startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                  })
-                  root.addView(button("Тест сейчас") {
-                      p.names = names.text.toString()
-                      p.msg = msg.text.toString().ifEmpty { "🔥" }
-                      val s = StreakService.instance
-                      if (s == null) Toast.makeText(this, "Сначала включи службу спецвозможностей", Toast.LENGTH_LONG).show()
-                      else s.runStreak()
-                  })
-                  root.addView(label("Если служба серая/недоступна: Настройки → Приложения → Streak Keeper → ⋮ → «Разрешить ограниченные настройки»."))
+              override fun onResume() {
+                  super.onResume()
+                  val prefs = getSharedPreferences("w", MODE_PRIVATE)
+                  WatchService.NAMES.forEachIndexed { i, name ->
+                      switches.getOrNull(i)?.isChecked = prefs.getBoolean("on_$name", false)
+                  }
+              }
 
-                  val sv = ScrollView(this)
-                  sv.addView(root)
-                  setContentView(sv)
+              private fun sync() {
+                  val prefs = getSharedPreferences("w", MODE_PRIVATE)
+                  val any = WatchService.NAMES.any { prefs.getBoolean("on_$it", false) }
+                  val i = Intent(this, WatchService::class.java)
+                  if (any) startForegroundService(i) else stopService(i)
               }
           }
-          EOF
+          EOF_FILE
 
-      - name: Build
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build APK
         run: gradle assembleDebug --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
-          name: app-debug
+          name: RobloxWatch-apk
           path: app/build/outputs/apk/debug/app-debug.apk
