@@ -1,415 +1,15 @@
 name: Build APK
+
 on:
   push:
+    branches: [main, master]
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Generate Android project
-        run: |
-          cat > settings.gradle.kts << 'EOF_FILE'
-          pluginManagement {
-              repositories { google(); maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }; mavenCentral(); gradlePluginPortal() }
-          }
-          dependencyResolutionManagement {
-              repositories { google(); maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }; mavenCentral() }
-          }
-          rootProject.name = "RobloxWatch"
-          include(":app")
-          EOF_FILE
-          cat > build.gradle.kts << 'EOF_FILE'
-          plugins {
-              id("com.android.application") version "8.5.2" apply false
-              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
-          }
-          EOF_FILE
-          cat > gradle.properties << 'EOF_FILE'
-          org.gradle.jvmargs=-Xmx2g
-          android.useAndroidX=true
-          EOF_FILE
-          mkdir -p app
-          cat > app/build.gradle.kts << 'EOF_FILE'
-          plugins {
-              id("com.android.application")
-              id("org.jetbrains.kotlin.android")
-          }
-
-          android {
-              namespace = "com.example.robloxwatch"
-              compileSdk = 34
-              defaultConfig {
-                  applicationId = "com.example.robloxwatch"
-                  minSdk = 26
-                  targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
-              }
-              compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-              kotlinOptions { jvmTarget = "17" }
-          }
-          EOF_FILE
-          mkdir -p app/src/main
-          cat > app/src/main/AndroidManifest.xml << 'EOF_FILE'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-              <uses-permission android:name="android.permission.INTERNET" />
-              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-
-              <queries>
-                  <package android:name="com.roblox.client" />
-              </queries>
-
-              <application
-                  android:allowBackup="false"
-                  android:icon="@android:drawable/ic_dialog_info"
-                  android:label="Roblox Watch"
-                  android:theme="@android:style/Theme.DeviceDefault.Light">
-
-                  <activity android:name=".MainActivity" android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-
-                  <activity android:name=".LoginActivity" android:exported="false" />
-
-                  <service
-                      android:name=".WatchService"
-                      android:exported="false"
-                      android:foregroundServiceType="dataSync" />
-              </application>
-          </manifest>
-          EOF_FILE
-          mkdir -p app/src/main/java/com/example/robloxwatch
-          cat > app/src/main/java/com/example/robloxwatch/Roblox.kt << 'EOF_FILE'
-          package com.example.robloxwatch
-
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import java.net.HttpURLConnection
-          import java.net.URL
-
-          class RobloxException(val code: Int, msg: String) : Exception(msg)
-
-          object Roblox {
-              private fun post(url: String, body: JSONObject, cookie: String): String {
-                  val c = URL(url).openConnection() as HttpURLConnection
-                  c.requestMethod = "POST"
-                  c.connectTimeout = 15000
-                  c.readTimeout = 15000
-                  c.doOutput = true
-                  c.setRequestProperty("Content-Type", "application/json")
-                  c.setRequestProperty("Accept", "application/json")
-                  if (cookie.isNotBlank()) c.setRequestProperty("Cookie", ".ROBLOSECURITY=$cookie")
-                  c.outputStream.use { it.write(body.toString().toByteArray()) }
-                  val code = c.responseCode
-                  val text = (if (code in 200..299) c.inputStream else c.errorStream)
-                      ?.bufferedReader()?.use { it.readText() } ?: ""
-                  if (code !in 200..299) throw RobloxException(code, "HTTP $code")
-                  return text
-              }
-
-              fun resolveIds(names: List<String>): Map<String, Long> {
-                  val body = JSONObject().put("usernames", JSONArray(names)).put("excludeBannedUsers", false)
-                  val data = JSONObject(post("https://users.roblox.com/v1/usernames/users", body, "")).getJSONArray("data")
-                  val res = HashMap<String, Long>()
-                  for (i in 0 until data.length()) {
-                      val o = data.getJSONObject(i)
-                      res[o.getString("requestedUsername").lowercase()] = o.getLong("id")
-                  }
-                  return res
-              }
-
-              data class Presence(val userId: Long, val type: Int, val location: String)
-
-              fun presences(ids: List<Long>, cookie: String): List<Presence> {
-                  val body = JSONObject().put("userIds", JSONArray(ids))
-                  val arr = JSONObject(post("https://presence.roblox.com/v1/presence/users", body, cookie))
-                      .getJSONArray("userPresences")
-                  return (0 until arr.length()).map {
-                      val o = arr.getJSONObject(it)
-                      Presence(o.getLong("userId"), o.optInt("userPresenceType", 0), o.optString("lastLocation", ""))
-                  }
-              }
-          }
-          EOF_FILE
-          mkdir -p app/src/main/java/com/example/robloxwatch
-          cat > app/src/main/java/com/example/robloxwatch/WatchService.kt << 'EOF_FILE'
-          package com.example.robloxwatch
-
-          import android.app.*
-          import android.content.Context
-          import android.content.Intent
-          import android.net.ConnectivityManager
-          import android.net.NetworkCapabilities
-          import android.os.IBinder
-          import android.os.PowerManager
-
-          class WatchService : Service() {
-              @Volatile private var running = false
-              private var thread: Thread? = null
-              private val wasInGame = HashMap<Long, Boolean>()
-
-              override fun onBind(i: Intent?): IBinder? = null
-
-              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  val nm = getSystemService(NotificationManager::class.java)
-                  nm.createNotificationChannel(NotificationChannel("watch", "Работа слежения", NotificationManager.IMPORTANCE_LOW))
-                  nm.createNotificationChannel(NotificationChannel("alerts", "Друг зашёл в игру", NotificationManager.IMPORTANCE_HIGH))
-
-                  if (intent?.action == "STOP") {
-                      val p = getSharedPreferences("w", MODE_PRIVATE).edit()
-                      NAMES.forEach { p.putBoolean("on_$it", false) }
-                      p.apply()
-                      stopSelf()
-                      return START_NOT_STICKY
-                  }
-
-                  startForeground(1, statusNotification("Слежу за друзьями…"))
-                  if (!running) {
-                      running = true
-                      thread = Thread { loop() }.also { it.start() }
-                  }
-                  return START_STICKY
-              }
-
-              override fun onDestroy() {
-                  running = false
-                  thread?.interrupt()
-                  super.onDestroy()
-              }
-
-              private fun statusNotification(text: String): Notification {
-                  val stop = PendingIntent.getService(
-                      this, 0, Intent(this, WatchService::class.java).setAction("STOP"),
-                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                  )
-                  return Notification.Builder(this, "watch")
-                      .setSmallIcon(android.R.drawable.ic_dialog_info)
-                      .setContentTitle("Roblox Watch")
-                      .setContentText(text)
-                      .setOngoing(true)
-                      .addAction(Notification.Action.Builder(null, "Выключить всё", stop).build())
-                      .build()
-              }
-
-              private var lastStatus = ""
-              private fun setStatus(text: String) {
-                  if (text == lastStatus) return
-                  lastStatus = text
-                  getSystemService(NotificationManager::class.java).notify(1, statusNotification(text))
-              }
-
-              private fun hasNetwork(): Boolean {
-                  val cm = getSystemService(ConnectivityManager::class.java)
-                  val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-                  return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-              }
-
-              private fun loop() {
-                  val prefs = getSharedPreferences("w", Context.MODE_PRIVATE)
-                  val pm = getSystemService(PowerManager::class.java)
-                  val ids = HashMap<String, Long>()
-                  NAMES.forEach { n ->
-                      val v = prefs.getLong("id_$n", 0L)
-                      if (v != 0L) ids[n] = v
-                  }
-
-                  while (running) {
-                      var delay = if (pm.isInteractive) 15_000L else 40_000L
-                      try {
-                          if (NAMES.none { prefs.getBoolean("on_$it", false) }) { stopSelf(); return }
-
-                          if (!hasNetwork()) {
-                              setStatus("Нет сети, жду")
-                              delay = 60_000L
-                          } else {
-                              if (ids.size < NAMES.size) {
-                                  val r = Roblox.resolveIds(NAMES)
-                                  NAMES.forEach { n ->
-                                      r[n.lowercase()]?.let {
-                                          ids[n] = it
-                                          prefs.edit().putLong("id_$n", it).apply()
-                                      }
-                                  }
-                              }
-                              val cookie = prefs.getString("cookie", "") ?: ""
-                              val result = Roblox.presences(ids.values.toList(), cookie)
-                              for (p in result) {
-                                  val name = NAMES.firstOrNull { ids[it] == p.userId } ?: continue
-                                  val inGame = p.type == 2
-                                  val before = wasInGame[p.userId]
-                                  if (inGame && before == false && prefs.getBoolean("on_$name", false)) {
-                                      alert(name, p.location, NAMES.indexOf(name))
-                                  }
-                                  wasInGame[p.userId] = inGame
-                              }
-                              setStatus("Слежу за друзьями")
-                          }
-                      } catch (e: InterruptedException) {
-                          return
-                      } catch (e: RobloxException) {
-                          setStatus(if (e.code == 401) "Нужно войти в Roblox (401)" else "Ошибка ${e.code}")
-                          delay = 60_000L
-                      } catch (e: Exception) {
-                          setStatus("Нет связи с Roblox")
-                          delay = 60_000L
-                      }
-                      try { Thread.sleep(delay) } catch (e: InterruptedException) { return }
-                  }
-              }
-
-              private fun alert(name: String, place: String, idx: Int) {
-                  val launch = packageManager.getLaunchIntentForPackage("com.roblox.client")
-                      ?: Intent(this, MainActivity::class.java)
-                  val pi = PendingIntent.getActivity(this, idx, launch, PendingIntent.FLAG_IMMUTABLE)
-                  val text = if (place.isNotBlank()) "$name зашёл в игру: $place" else "$name зашёл в игру"
-                  val n = Notification.Builder(this, "alerts")
-                      .setSmallIcon(android.R.drawable.ic_dialog_info)
-                      .setContentTitle("Roblox")
-                      .setContentText(text)
-                      .setContentIntent(pi)
-                      .setAutoCancel(true)
-                      .build()
-                  getSystemService(NotificationManager::class.java).notify(100 + idx, n)
-              }
-
-              companion object {
-                  val NAMES = listOf("Dominikio96", "Sidkap6")
-              }
-          }
-          EOF_FILE
-          mkdir -p app/src/main/java/com/example/robloxwatch
-          cat > app/src/main/java/com/example/robloxwatch/LoginActivity.kt << 'EOF_FILE'
-          package com.example.robloxwatch
-
-          import android.app.Activity
-          import android.os.Bundle
-          import android.webkit.CookieManager
-          import android.webkit.WebView
-          import android.webkit.WebViewClient
-          import android.widget.Toast
-
-          class LoginActivity : Activity() {
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  val wv = WebView(this)
-                  wv.settings.javaScriptEnabled = true
-                  wv.settings.domStorageEnabled = true
-                  wv.webViewClient = object : WebViewClient() {
-                      override fun onPageFinished(view: WebView?, url: String?) {
-                          val c = CookieManager.getInstance().getCookie("https://www.roblox.com") ?: return
-                          val m = Regex("ROBLOSECURITY=([^;]+)").find(c) ?: return
-                          getSharedPreferences("w", MODE_PRIVATE).edit().putString("cookie", m.groupValues[1]).apply()
-                          Toast.makeText(this@LoginActivity, "Вход выполнен", Toast.LENGTH_SHORT).show()
-                          finish()
-                      }
-                  }
-                  setContentView(wv)
-                  wv.loadUrl("https://www.roblox.com/login")
-              }
-          }
-          EOF_FILE
-          mkdir -p app/src/main/java/com/example/robloxwatch
-          cat > app/src/main/java/com/example/robloxwatch/MainActivity.kt << 'EOF_FILE'
-          package com.example.robloxwatch
-
-          import android.Manifest
-          import android.app.Activity
-          import android.content.Intent
-          import android.os.Build
-          import android.os.Bundle
-          import android.webkit.CookieManager
-          import android.widget.*
-
-          class MainActivity : Activity() {
-
-              private val switches = ArrayList<Switch>()
-              private lateinit var status: TextView
-
-              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  if (Build.VERSION.SDK_INT >= 33) {
-                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-                  }
-                  val prefs = getSharedPreferences("w", MODE_PRIVATE)
-
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(dp(20), dp(40), dp(20), dp(20))
-                  }
-                  root.addView(TextView(this).apply {
-                      text = "Уведомлять, когда друг зашёл в игру"
-                      textSize = 20f
-                  })
-
-                  WatchService.NAMES.forEach { name ->
-                      val sw = Switch(this).apply {
-                          text = name
-                          textSize = 18f
-                          isChecked = prefs.getBoolean("on_$name", false)
-                          setPadding(0, dp(16), 0, dp(16))
-                          setOnCheckedChangeListener { _, on ->
-                              prefs.edit().putBoolean("on_$name", on).apply()
-                              sync()
-                          }
-                      }
-                      switches.add(sw)
-                      root.addView(sw)
-                  }
-
-                  status = TextView(this).apply { setPadding(0, dp(24), 0, dp(8)) }
-                  root.addView(status)
-                  root.addView(Button(this).apply {
-                      text = "Войти в Roblox"
-                      setOnClickListener { startActivity(Intent(this@MainActivity, LoginActivity::class.java)) }
-                  })
-                  root.addView(Button(this).apply {
-                      text = "Выйти из Roblox"
-                      setOnClickListener {
-                          prefs.edit().remove("cookie").apply()
-                          CookieManager.getInstance().removeAllCookies(null)
-                          refresh()
-                      }
-                  })
-                  setContentView(ScrollView(this).apply { addView(root) })
-              }
-
-              override fun onResume() {
-                  super.onResume()
-                  refresh()
-              }
-
-              private fun refresh() {
-                  val prefs = getSharedPreferences("w", MODE_PRIVATE)
-                  WatchService.NAMES.forEachIndexed { i, name ->
-                      switches.getOrNull(i)?.isChecked = prefs.getBoolean("on_$name", false)
-                  }
-                  val logged = !prefs.getString("cookie", "").isNullOrBlank()
-                  status.text = if (logged) "Roblox: вход выполнен" else "Roblox: нужно войти в аккаунт"
-              }
-
-              private fun sync() {
-                  val prefs = getSharedPreferences("w", MODE_PRIVATE)
-                  val any = WatchService.NAMES.any { prefs.getBoolean("on_$it", false) }
-                  val i = Intent(this, WatchService::class.java)
-                  if (any) startForegroundService(i) else stopService(i)
-              }
-          }
-          EOF_FILE
 
       - uses: actions/setup-java@v4
         with:
@@ -418,12 +18,996 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.7
+          gradle-version: "8.9"
+
+      - name: Generate project
+        run: |
+          mkdir -p app/src/main/java/com/example/myai
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "MyAI"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g
+          android.useAndroidX=true
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.myai"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.myai"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+                  ndk { abiFilters += "arm64-v8a" }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              packaging {
+                  resources { excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/DEPENDENCIES") }
+              }
+          }
+          tasks.withType<JavaCompile>().configureEach { options.encoding = "UTF-8" }
+          dependencies {
+              implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <application
+                  android:label="Мой ИИ с нуля"
+                  android:largeHeap="true"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/myai/Vocab.java <<'EOF'
+          package com.example.myai;
+
+          /** Фиксированный алфавит (русский + латиница + цифры + знаки). Неизвестные символы пропускаются. */
+          public final class Vocab {
+              public static final String CHARS;
+              private static final int[] MAP = new int[65536];
+              static {
+                  StringBuilder sb = new StringBuilder(" \n");
+                  for (char c = '\u0430'; c <= '\u044F'; c++) sb.append(c);
+                  sb.append('\u0451');
+                  for (char c = '\u0410'; c <= '\u042F'; c++) sb.append(c);
+                  sb.append('\u0401');
+                  for (char c = 'a'; c <= 'z'; c++) sb.append(c);
+                  for (char c = 'A'; c <= 'Z'; c++) sb.append(c);
+                  for (char c = '0'; c <= '9'; c++) sb.append(c);
+                  sb.append(".,!?:;-\u2014\u2013()\"'\u00AB\u00BB\u2026/%+=*&@#$_<>[]{}\\|~^`\u2116");
+                  CHARS = sb.toString();
+                  java.util.Arrays.fill(MAP, -1);
+                  for (int i = 0; i < CHARS.length(); i++) MAP[CHARS.charAt(i)] = i;
+              }
+              public static final int SIZE = CHARS.length();
+
+              private static char norm(char c) {
+                  switch (c) {
+                      case '\t': case '\u00A0': return ' ';
+                      case '\u201C': case '\u201D': case '\u201E': return '"';
+                      case '\u2018': case '\u2019': return '\'';
+                      case '\u2212': return '-';
+                      default: return c;
+                  }
+              }
+
+              /** Текст -> id символов; схлопывает пробелы и пустые строки. */
+              public static byte[] encode(String s) {
+                  byte[] out = new byte[s.length()];
+                  int n = 0, nl = 0;
+                  boolean sp = false;
+                  for (int i = 0; i < s.length(); i++) {
+                      char c = norm(s.charAt(i));
+                      if (c == '\r') continue;
+                      if (c == ' ') { if (sp || n == 0) continue; sp = true; nl = 0; out[n++] = 0; continue; }
+                      if (c == '\n') { if (nl >= 2) continue; nl++; sp = false; out[n++] = 1; continue; }
+                      int id = MAP[c];
+                      if (id < 0) continue;
+                      sp = false; nl = 0;
+                      out[n++] = (byte) id;
+                  }
+                  return java.util.Arrays.copyOf(out, n);
+              }
+
+              public static String decode(int id) { return String.valueOf(CHARS.charAt(id)); }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/myai/Gpt.java <<'EOF'
+          package com.example.myai;
+
+          import java.io.*;
+          import java.nio.ByteBuffer;
+          import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.Random;
+
+          /** Маленький GPT (decoder-only transformer), обучается с нуля на CPU. Чистая Java, ручной backprop. */
+          public final class Gpt {
+              public final int V, T, d, L, H, F, hs, n;
+              public final float[] p, m, v;
+              public int step = 0;
+              final int oE, oPos, oFg, oFb;
+              final int[] a1g, a1b, wq, wk, wv, wo, a2g, a2b, w1, w2;
+
+              public interface Sink { boolean accept(int id); }
+
+              public Gpt(int V, int T, int d, int L, int H, long seed) {
+                  if (d % H != 0) throw new IllegalArgumentException("d % H != 0");
+                  this.V = V; this.T = T; this.d = d; this.L = L; this.H = H;
+                  this.F = 4 * d; this.hs = d / H;
+                  a1g = new int[L]; a1b = new int[L]; wq = new int[L]; wk = new int[L]; wv = new int[L]; wo = new int[L];
+                  a2g = new int[L]; a2b = new int[L]; w1 = new int[L]; w2 = new int[L];
+                  int o = 0;
+                  oE = o; o += V * d;
+                  oPos = o; o += T * d;
+                  for (int l = 0; l < L; l++) {
+                      a1g[l] = o; o += d; a1b[l] = o; o += d;
+                      wq[l] = o; o += d * d; wk[l] = o; o += d * d; wv[l] = o; o += d * d; wo[l] = o; o += d * d;
+                      a2g[l] = o; o += d; a2b[l] = o; o += d;
+                      w1[l] = o; o += d * F; w2[l] = o; o += F * d;
+                  }
+                  oFg = o; o += d; oFb = o; o += d;
+                  n = o;
+                  p = new float[n]; m = new float[n]; v = new float[n];
+                  Random r = new Random(seed);
+                  float sw = (float) (0.7 / Math.sqrt(d)), sr = sw / (float) Math.sqrt(2.0 * L);
+                  fill(r, oE, V * d, 0.03f);
+                  fill(r, oPos, T * d, 0.02f);
+                  for (int l = 0; l < L; l++) {
+                      for (int i = 0; i < d; i++) { p[a1g[l] + i] = 1f; p[a2g[l] + i] = 1f; }
+                      fill(r, wq[l], d * d, sw); fill(r, wk[l], d * d, sw); fill(r, wv[l], d * d, sw);
+                      fill(r, wo[l], d * d, sr);
+                      fill(r, w1[l], d * F, sw); fill(r, w2[l], F * d, sr);
+                  }
+                  for (int i = 0; i < d; i++) p[oFg + i] = 1f;
+              }
+
+              private void fill(Random r, int off, int len, float std) {
+                  for (int i = 0; i < len; i++) p[off + i] = (float) (r.nextGaussian() * std);
+              }
+
+              // ===== буферы активаций одного потока =====
+              public static final class Work {
+                  final float[] g;
+                  final float[][] xs, l1x, l1r, l1o, q, k, vv, att, ao, xm, l2x, l2r, l2o, h1, h2;
+                  final float[] fx, fr, fo, pr, dx, dln, dh, dq, dk, dv, dao, dfo, drow;
+
+                  public Work(Gpt M, boolean grads) {
+                      int T = M.T, d = M.d, L = M.L, F = M.F, V = M.V, H = M.H;
+                      g = grads ? new float[M.n] : null;
+                      xs = new float[L + 1][T * d];
+                      l1x = new float[L][T * d]; l1r = new float[L][T]; l1o = new float[L][T * d];
+                      q = new float[L][T * d]; k = new float[L][T * d]; vv = new float[L][T * d];
+                      att = new float[L][H * T * T]; ao = new float[L][T * d]; xm = new float[L][T * d];
+                      l2x = new float[L][T * d]; l2r = new float[L][T]; l2o = new float[L][T * d];
+                      h1 = new float[L][T * F]; h2 = new float[L][T * F];
+                      fx = new float[T * d]; fr = new float[T]; fo = new float[T * d];
+                      pr = new float[grads ? T * V : V];
+                      if (grads) {
+                          dx = new float[T * d]; dln = new float[T * d]; dh = new float[T * F];
+                          dq = new float[T * d]; dk = new float[T * d]; dv = new float[T * d];
+                          dao = new float[T * d]; dfo = new float[T * d]; drow = new float[T];
+                      } else {
+                          dx = dln = dh = dq = dk = dv = dao = dfo = drow = null;
+                      }
+                  }
+              }
+
+              // ===== базовые операции =====
+              static void zero(float[] a, int len) { Arrays.fill(a, 0, len, 0f); }
+
+              /** out[t,o] += sum_i a[t,i] * W[i,o]; W лежит в p со смещением wOff */
+              void mm(float[] a, int wOff, float[] out, int nt, int I, int O) {
+                  for (int t = 0; t < nt; t++) {
+                      int ao = t * I, oo = t * O;
+                      for (int i = 0; i < I; i++) {
+                          float x = a[ao + i];
+                          int wo_ = wOff + i * O;
+                          for (int o = 0; o < O; o++) out[oo + o] += x * p[wo_ + o];
+                      }
+                  }
+              }
+
+              /** обратный ход mm: dA += dOut * W^T, g[W] += a^T * dOut */
+              void mmB(float[] dOut, float[] a, int wOff, float[] dA, float[] g, int nt, int I, int O) {
+                  for (int t = 0; t < nt; t++) {
+                      int ao = t * I, oo = t * O;
+                      for (int i = 0; i < I; i++) {
+                          int wo_ = wOff + i * O;
+                          float x = a[ao + i];
+                          float s = 0f;
+                          for (int o = 0; o < O; o++) {
+                              float dy = dOut[oo + o];
+                              s += dy * p[wo_ + o];
+                              g[wo_ + o] += x * dy;
+                          }
+                          dA[ao + i] += s;
+                      }
+                  }
+              }
+
+              void ln(float[] x, float[] xh, float[] rs, float[] y, int go, int bo, int nt) {
+                  for (int t = 0; t < nt; t++) {
+                      int b = t * d;
+                      float mean = 0f;
+                      for (int i = 0; i < d; i++) mean += x[b + i];
+                      mean /= d;
+                      float var = 0f;
+                      for (int i = 0; i < d; i++) { float c = x[b + i] - mean; var += c * c; }
+                      var /= d;
+                      float r = (float) (1.0 / Math.sqrt(var + 1e-5));
+                      rs[t] = r;
+                      for (int i = 0; i < d; i++) {
+                          float h = (x[b + i] - mean) * r;
+                          xh[b + i] = h;
+                          y[b + i] = h * p[go + i] + p[bo + i];
+                      }
+                  }
+              }
+
+              void lnB(float[] dy, float[] xh, float[] rs, int go, int bo, float[] g, float[] dx, int nt) {
+                  for (int t = 0; t < nt; t++) {
+                      int b = t * d;
+                      float s1 = 0f, s2 = 0f;
+                      for (int i = 0; i < d; i++) {
+                          float dxh = dy[b + i] * p[go + i];
+                          s1 += dxh; s2 += dxh * xh[b + i];
+                          g[go + i] += dy[b + i] * xh[b + i];
+                          g[bo + i] += dy[b + i];
+                      }
+                      s1 /= d; s2 /= d;
+                      float r = rs[t];
+                      for (int i = 0; i < d; i++) {
+                          float dxh = dy[b + i] * p[go + i];
+                          dx[b + i] += r * (dxh - s1 - xh[b + i] * s2);
+                      }
+                  }
+              }
+
+              // ===== прямой ход =====
+              void attn(Work w, int l, int nt) {
+                  float[] q = w.q[l], k = w.k[l], vv = w.vv[l], a = w.att[l], o = w.ao[l];
+                  float sc = (float) (1.0 / Math.sqrt(hs));
+                  zero(o, nt * d);
+                  for (int h = 0; h < H; h++) {
+                      int ho = h * hs;
+                      for (int t = 0; t < nt; t++) {
+                          int ab = (h * T + t) * T;
+                          float mx = -1e30f;
+                          for (int s = 0; s <= t; s++) {
+                              float dot = 0f;
+                              for (int j = 0; j < hs; j++) dot += q[t * d + ho + j] * k[s * d + ho + j];
+                              dot *= sc;
+                              a[ab + s] = dot;
+                              if (dot > mx) mx = dot;
+                          }
+                          float sum = 0f;
+                          for (int s = 0; s <= t; s++) { float e = (float) Math.exp(a[ab + s] - mx); a[ab + s] = e; sum += e; }
+                          float inv = 1f / sum;
+                          for (int s = 0; s <= t; s++) {
+                              float pw = a[ab + s] * inv;
+                              a[ab + s] = pw;
+                              for (int j = 0; j < hs; j++) o[t * d + ho + j] += pw * vv[s * d + ho + j];
+                          }
+                      }
+                  }
+              }
+
+              void body(Work w, int[] tok, int nt) {
+                  float[] x0 = w.xs[0];
+                  for (int t = 0; t < nt; t++) {
+                      int eo = oE + tok[t] * d, po = oPos + t * d;
+                      for (int i = 0; i < d; i++) x0[t * d + i] = p[eo + i] + p[po + i];
+                  }
+                  for (int l = 0; l < L; l++) {
+                      float[] xin = w.xs[l];
+                      ln(xin, w.l1x[l], w.l1r[l], w.l1o[l], a1g[l], a1b[l], nt);
+                      zero(w.q[l], nt * d); zero(w.k[l], nt * d); zero(w.vv[l], nt * d);
+                      mm(w.l1o[l], wq[l], w.q[l], nt, d, d);
+                      mm(w.l1o[l], wk[l], w.k[l], nt, d, d);
+                      mm(w.l1o[l], wv[l], w.vv[l], nt, d, d);
+                      attn(w, l, nt);
+                      System.arraycopy(xin, 0, w.xm[l], 0, nt * d);
+                      mm(w.ao[l], wo[l], w.xm[l], nt, d, d);
+                      ln(w.xm[l], w.l2x[l], w.l2r[l], w.l2o[l], a2g[l], a2b[l], nt);
+                      zero(w.h1[l], nt * F);
+                      mm(w.l2o[l], w1[l], w.h1[l], nt, d, F);
+                      float[] h1 = w.h1[l], h2 = w.h2[l];
+                      for (int i = 0; i < nt * F; i++) {
+                          float x = h1[i];
+                          h2[i] = x / (1f + (float) Math.exp(-x));
+                      }
+                      System.arraycopy(w.xm[l], 0, w.xs[l + 1], 0, nt * d);
+                      mm(h2, w2[l], w.xs[l + 1], nt, F, d);
+                  }
+                  ln(w.xs[L], w.fx, w.fr, w.fo, oFg, oFb, nt);
+              }
+
+              /** логиты последней позиции */
+              public float[] logitsLast(Work w, int[] tok, int nt) {
+                  body(w, tok, nt);
+                  float[] lg = new float[V];
+                  int b = (nt - 1) * d;
+                  for (int vi = 0; vi < V; vi++) {
+                      float s = 0f;
+                      int eo = oE + vi * d;
+                      for (int i = 0; i < d; i++) s += w.fo[b + i] * p[eo + i];
+                      lg[vi] = s;
+                  }
+                  return lg;
+              }
+
+              // ===== обучение на одной последовательности (длина T) =====
+              public float trainSeq(Work w, int[] tok, int[] tgt, float scale) {
+                  final int nt = T;
+                  final float[] g = w.g;
+                  body(w, tok, nt);
+
+                  // loss + градиент логитов (веса эмбеддингов общие со входом)
+                  zero(w.dfo, nt * d);
+                  float total = 0f;
+                  for (int t = 0; t < nt; t++) {
+                      int b = t * d, pb = t * V;
+                      float mx = -1e30f;
+                      for (int vi = 0; vi < V; vi++) {
+                          float s = 0f;
+                          int eo = oE + vi * d;
+                          for (int i = 0; i < d; i++) s += w.fo[b + i] * p[eo + i];
+                          w.pr[pb + vi] = s;
+                          if (s > mx) mx = s;
+                      }
+                      float sum = 0f;
+                      for (int vi = 0; vi < V; vi++) { float e = (float) Math.exp(w.pr[pb + vi] - mx); w.pr[pb + vi] = e; sum += e; }
+                      float inv = 1f / sum;
+                      total -= (float) Math.log(w.pr[pb + tgt[t]] * inv + 1e-9f);
+                      for (int vi = 0; vi < V; vi++) {
+                          float dl = w.pr[pb + vi] * inv * scale;
+                          if (vi == tgt[t]) dl -= scale;
+                          int eo = oE + vi * d;
+                          for (int i = 0; i < d; i++) {
+                              w.dfo[b + i] += dl * p[eo + i];
+                              g[eo + i] += dl * w.fo[b + i];
+                          }
+                      }
+                  }
+
+                  float[] dx = w.dx;
+                  zero(dx, nt * d);
+                  lnB(w.dfo, w.fx, w.fr, oFg, oFb, g, dx, nt);
+
+                  final float sc = (float) (1.0 / Math.sqrt(hs));
+                  for (int l = L - 1; l >= 0; l--) {
+                      // MLP
+                      zero(w.dh, nt * F);
+                      mmB(dx, w.h2[l], w2[l], w.dh, g, nt, F, d);
+                      float[] h1 = w.h1[l], dh = w.dh;
+                      for (int i = 0; i < nt * F; i++) {
+                          float x = h1[i];
+                          float s = 1f / (1f + (float) Math.exp(-x));
+                          dh[i] *= s * (1f + x * (1f - s));
+                      }
+                      zero(w.dln, nt * d);
+                      mmB(dh, w.l2o[l], w1[l], w.dln, g, nt, d, F);
+                      lnB(w.dln, w.l2x[l], w.l2r[l], a2g[l], a2b[l], g, dx, nt);
+
+                      // Attention
+                      zero(w.dao, nt * d);
+                      mmB(dx, w.ao[l], wo[l], w.dao, g, nt, d, d);
+                      zero(w.dq, nt * d); zero(w.dk, nt * d); zero(w.dv, nt * d);
+                      float[] q = w.q[l], k = w.k[l], vv = w.vv[l], a = w.att[l];
+                      for (int h = 0; h < H; h++) {
+                          int ho = h * hs;
+                          for (int t = 0; t < nt; t++) {
+                              int ab = (h * T + t) * T;
+                              float dot = 0f;
+                              for (int s = 0; s <= t; s++) {
+                                  float da = 0f;
+                                  for (int j = 0; j < hs; j++) {
+                                      float dout = w.dao[t * d + ho + j];
+                                      da += dout * vv[s * d + ho + j];
+                                      w.dv[s * d + ho + j] += a[ab + s] * dout;
+                                  }
+                                  w.drow[s] = da;
+                                  dot += a[ab + s] * da;
+                              }
+                              for (int s = 0; s <= t; s++) {
+                                  float ds = a[ab + s] * (w.drow[s] - dot) * sc;
+                                  for (int j = 0; j < hs; j++) {
+                                      w.dq[t * d + ho + j] += ds * k[s * d + ho + j];
+                                      w.dk[s * d + ho + j] += ds * q[t * d + ho + j];
+                                  }
+                              }
+                          }
+                      }
+                      zero(w.dln, nt * d);
+                      mmB(w.dq, w.l1o[l], wq[l], w.dln, g, nt, d, d);
+                      mmB(w.dk, w.l1o[l], wk[l], w.dln, g, nt, d, d);
+                      mmB(w.dv, w.l1o[l], wv[l], w.dln, g, nt, d, d);
+                      lnB(w.dln, w.l1x[l], w.l1r[l], a1g[l], a1b[l], g, dx, nt);
+                  }
+                  for (int t = 0; t < nt; t++) {
+                      int eo = oE + tok[t] * d, po = oPos + t * d;
+                      for (int i = 0; i < d; i++) { g[eo + i] += dx[t * d + i]; g[po + i] += dx[t * d + i]; }
+                  }
+                  return total;
+              }
+
+              /** шаг Adam с обрезкой градиента */
+              public void adam(float[] g, float lr, float clip) {
+                  double sq = 0;
+                  for (int i = 0; i < n; i++) sq += (double) g[i] * g[i];
+                  float norm = (float) Math.sqrt(sq);
+                  float scale = norm > clip ? clip / norm : 1f;
+                  step++;
+                  final float b1 = 0.9f, b2 = 0.95f;
+                  float bc1 = 1f - (float) Math.pow(b1, step), bc2 = 1f - (float) Math.pow(b2, step);
+                  for (int i = 0; i < n; i++) {
+                      float gi = g[i] * scale;
+                      m[i] = b1 * m[i] + (1f - b1) * gi;
+                      v[i] = b2 * v[i] + (1f - b2) * gi * gi;
+                      p[i] -= lr * (m[i] / bc1) / ((float) Math.sqrt(v[i] / bc2) + 1e-8f);
+                  }
+              }
+
+              // ===== генерация =====
+              public void generate(Work w, int[] prompt, int maxNew, float temp, int topK, Random r, Sink sink) {
+                  if (prompt.length == 0) prompt = new int[]{1};
+                  int[] all = new int[prompt.length + maxNew];
+                  System.arraycopy(prompt, 0, all, 0, prompt.length);
+                  int len = prompt.length;
+                  int[] buf = new int[T];
+                  for (int i = 0; i < maxNew; i++) {
+                      int nt = Math.min(len, T);
+                      System.arraycopy(all, len - nt, buf, 0, nt);
+                      float[] lg = logitsLast(w, buf, nt);
+                      int id = sample(lg, temp, topK, r);
+                      all[len++] = id;
+                      if (!sink.accept(id)) break;
+                  }
+              }
+
+              static int sample(float[] lg, float temp, int topK, Random r) {
+                  int V = lg.length;
+                  float[] s = lg.clone();
+                  Arrays.sort(s);
+                  float thr = s[Math.max(0, V - Math.max(1, topK))];
+                  float mx = s[V - 1];
+                  double[] pr = new double[V];
+                  double sum = 0;
+                  for (int i = 0; i < V; i++) {
+                      if (lg[i] >= thr) { pr[i] = Math.exp((lg[i] - mx) / Math.max(temp, 0.05f)); sum += pr[i]; }
+                  }
+                  double x = r.nextDouble() * sum;
+                  for (int i = 0; i < V; i++) { x -= pr[i]; if (x <= 0 && pr[i] > 0) return i; }
+                  return V - 1;
+              }
+
+              // ===== сохранение / загрузка (веса + состояние Adam, обучение можно продолжить) =====
+              public void save(File f) throws IOException {
+                  File tmp = new File(f.getPath() + ".tmp");
+                  try (DataOutputStream o = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(tmp), 1 << 16))) {
+                      o.writeInt(0x47505431);
+                      o.writeInt(V); o.writeInt(T); o.writeInt(d); o.writeInt(L); o.writeInt(H); o.writeInt(step);
+                      wf(o, p); wf(o, m); wf(o, v);
+                  }
+                  if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f); }
+              }
+
+              public static Gpt load(File f) throws IOException {
+                  try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(f), 1 << 16))) {
+                      if (in.readInt() != 0x47505431) throw new IOException("bad file");
+                      int V = in.readInt(), T = in.readInt(), d = in.readInt(), L = in.readInt(), H = in.readInt(), st = in.readInt();
+                      Gpt g = new Gpt(V, T, d, L, H, 1);
+                      g.step = st;
+                      rf(in, g.p); rf(in, g.m); rf(in, g.v);
+                      return g;
+                  }
+              }
+
+              static void wf(DataOutputStream o, float[] a) throws IOException {
+                  ByteBuffer bb = ByteBuffer.allocate(a.length * 4);
+                  bb.asFloatBuffer().put(a);
+                  o.write(bb.array());
+              }
+
+              static void rf(DataInputStream in, float[] a) throws IOException {
+                  byte[] b = new byte[a.length * 4];
+                  in.readFully(b);
+                  ByteBuffer.wrap(b).asFloatBuffer().get(a);
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/myai/Trainer.java <<'EOF'
+          package com.example.myai;
+
+          import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.List;
+          import java.util.Random;
+          import java.util.concurrent.Callable;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          import java.util.concurrent.Future;
+
+          /** Многопоточное обучение: каждая последовательность батча считается в своём потоке. */
+          public final class Trainer {
+              private final Gpt M;
+              private final int nt;
+              private final Gpt.Work[] ws;
+              private final ExecutorService ex;
+
+              public Trainer(Gpt m, int threads) {
+                  M = m;
+                  nt = Math.max(1, threads);
+                  ws = new Gpt.Work[nt];
+                  for (int i = 0; i < nt; i++) ws[i] = new Gpt.Work(m, true);
+                  ex = Executors.newFixedThreadPool(nt, r -> { Thread t = new Thread(r); t.setDaemon(true); return t; });
+              }
+
+              /** Один шаг обучения. Возвращает средний loss или NaN, если данных мало. */
+              public float step(byte[] corpus, byte[] dialogs, int B, float lr, Random r) throws Exception {
+                  final int T = M.T;
+                  boolean hc = corpus.length > T + 1, hd = dialogs.length > T + 1;
+                  if (!hc && !hd) return Float.NaN;
+                  final int[][] in = new int[B][T], tg = new int[B][T];
+                  for (int b = 0; b < B; b++) {
+                      byte[] src = (hc && hd) ? (r.nextFloat() < 0.3f ? dialogs : corpus) : (hc ? corpus : dialogs);
+                      int s = r.nextInt(src.length - T - 1);
+                      for (int t = 0; t < T; t++) { in[b][t] = src[s + t] & 0xFF; tg[b][t] = src[s + t + 1] & 0xFF; }
+                  }
+                  final float scale = 1f / (B * T);
+                  List<Callable<Float>> tasks = new ArrayList<>();
+                  for (int w = 0; w < nt; w++) {
+                      final int wi = w;
+                      tasks.add(() -> {
+                          Gpt.Work W = ws[wi];
+                          Arrays.fill(W.g, 0f);
+                          float s = 0f;
+                          for (int b = wi; b < B; b += nt) s += M.trainSeq(W, in[b], tg[b], scale);
+                          return s;
+                      });
+                  }
+                  float total = 0f;
+                  for (Future<Float> f : ex.invokeAll(tasks)) total += f.get();
+                  float[] g = ws[0].g;
+                  for (int w = 1; w < nt; w++) { float[] o = ws[w].g; for (int i = 0; i < g.length; i++) g[i] += o[i]; }
+                  M.adam(g, lr, 1f);
+                  return total / (B * T);
+              }
+
+              public void close() { ex.shutdownNow(); }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/myai/MainActivity.kt <<'EOF'
+          package com.example.myai
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.os.PowerManager
+          import android.provider.OpenableColumns
+          import android.view.ViewGroup
+          import android.view.WindowManager
+          import android.widget.ArrayAdapter
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.Spinner
+          import android.widget.TextView
+          import android.widget.Toast
+          import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+          import com.tom_roush.pdfbox.pdmodel.PDDocument
+          import com.tom_roush.pdfbox.text.PDFTextStripper
+          import java.io.File
+          import java.io.InputStream
+          import java.util.Random
+          import java.util.zip.ZipInputStream
+
+          class MainActivity : Activity() {
+              private val MP = ViewGroup.LayoutParams.MATCH_PARENT
+              private val WC = ViewGroup.LayoutParams.WRAP_CONTENT
+
+              private lateinit var chat: LinearLayout
+              private lateinit var scroll: ScrollView
+              private lateinit var input: EditText
+              private lateinit var status: TextView
+              private lateinit var sendBtn: Button
+              private lateinit var trainBtn: Button
+              private lateinit var loadSp: Spinner
+
+              private var gpt: Gpt? = null
+              @Volatile private var training = false
+              @Volatile private var corpus = ByteArray(0)
+              @Volatile private var dlg = ByteArray(0)
+              @Volatile private var lastLoss = 0f
+              @Volatile private var tps = 0f
+              @Volatile private var info = ""
+              @Volatile private var chatBusy = false
+              private var lastEx = ""
+              private var wl: PowerManager.WakeLock? = null
+
+              private val modelFile get() = File(filesDir, "model.bin")
+              private val corpusFile get() = File(filesDir, "corpus.bin")
+              private val dlgFile get() = File(filesDir, "dialogs.bin")
+
+              // размеры: d, слои, головы (контекст везде 128 символов)
+              private val presets = arrayOf(
+                  intArrayOf(64, 3, 4), intArrayOf(96, 4, 4), intArrayOf(128, 5, 4),
+                  intArrayOf(192, 6, 6), intArrayOf(256, 6, 8)
+              )
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun toast(t: String) = runOnUiThread { Toast.makeText(this, t, Toast.LENGTH_LONG).show() }
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  PDFBoxResourceLoader.init(applicationContext)
+                  try { if (corpusFile.exists()) corpus = corpusFile.readBytes() } catch (e: Throwable) { }
+                  try { if (dlgFile.exists()) dlg = dlgFile.readBytes() } catch (e: Throwable) { }
+                  try { if (modelFile.exists()) gpt = Gpt.load(modelFile) } catch (e: Throwable) { info = "Не смог загрузить модель: ${e.message}" }
+
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(dp(8), dp(32), dp(8), dp(8))
+
+                  val row1 = LinearLayout(this)
+                  val row2 = LinearLayout(this)
+                  fun btn(row: LinearLayout, t: String, f: () -> Unit): Button {
+                      val bt = Button(this)
+                      bt.text = t; bt.textSize = 12f; bt.isAllCaps = false
+                      bt.setOnClickListener { f() }
+                      row.addView(bt, LinearLayout.LayoutParams(0, WC, 1f))
+                      return bt
+                  }
+                  btn(row1, "Создать ИИ") { createAi() }
+                  trainBtn = btn(row1, "▶ Учить") { if (training) training = false else startTraining() }
+                  btn(row1, "Книга") { pickBook() }
+                  btn(row2, "Научить") { teachDialog("", "") }
+                  btn(row2, "Сброс данных") { resetData() }
+                  root.addView(row1)
+                  root.addView(row2)
+
+                  loadSp = Spinner(this)
+                  loadSp.adapter = ArrayAdapter(
+                      this, android.R.layout.simple_spinner_dropdown_item,
+                      listOf("Нагрузка: лёгкая (1 ядро, с паузами)", "Нагрузка: средняя (половина ядер)", "Нагрузка: максимум (все ядра)")
+                  )
+                  loadSp.setSelection(1)
+                  root.addView(loadSp)
+
+                  status = TextView(this)
+                  status.textSize = 12f
+                  root.addView(status)
+
+                  scroll = ScrollView(this)
+                  chat = LinearLayout(this)
+                  chat.orientation = LinearLayout.VERTICAL
+                  scroll.addView(chat)
+                  root.addView(scroll, LinearLayout.LayoutParams(MP, 0, 1f))
+
+                  val row = LinearLayout(this)
+                  input = EditText(this)
+                  input.hint = "Напиши ИИ"
+                  sendBtn = Button(this)
+                  sendBtn.text = "➤"
+                  sendBtn.setOnClickListener { send() }
+                  row.addView(input, LinearLayout.LayoutParams(0, WC, 1f))
+                  row.addView(sendBtn)
+                  root.addView(row)
+                  setContentView(root)
+
+                  if (gpt == null && info.isEmpty()) info = "Нажми «Создать ИИ», потом добавь книги и жми «Учить»"
+                  refreshStatus()
+              }
+
+              private fun refreshStatus() {
+                  runOnUiThread {
+                      val g = gpt
+                      val s = if (g == null) "ИИ не создан"
+                      else "ИИ: %.2fM параметров | шаг %d | loss %.2f | %d симв/с".format(g.n / 1e6, g.step, lastLoss, tps.toInt())
+                      status.text = "$s\nКниги: ${corpus.size / 1024} КБ | диалоги: ${dlg.size / 1024} КБ\n$info"
+                  }
+              }
+
+              private fun upd(t: String) { info = t; refreshStatus() }
+
+              // ---------- создание ИИ ----------
+              private fun createAi() {
+                  if (training) { toast("Сначала останови обучение"); return }
+                  val names = arrayOf(
+                      "Малый 0.2M — быстро учится, мало знает",
+                      "Средний 0.5M",
+                      "Оптимальный 1M — рекомендую",
+                      "Большой 2.7M — медленно",
+                      "Максимум 4.8M — очень медленно"
+                  )
+                  AlertDialog.Builder(this).setTitle("Размер нового ИИ (с нуля)").setItems(names) { _, i ->
+                      val c = presets[i]
+                      val g = Gpt(Vocab.SIZE, 128, c[0], c[1], c[2], System.nanoTime())
+                      gpt = g
+                      lastLoss = 0f; tps = 0f; lastEx = ""
+                      Thread { try { g.save(modelFile) } catch (e: Throwable) { } }.start()
+                      upd("Создан новый ИИ. Добавь книги и жми «Учить»")
+                  }.show()
+              }
+
+              // ---------- обучение ----------
+              private fun startTraining() {
+                  val g = gpt
+                  if (g == null) { toast("Сначала создай ИИ"); return }
+                  if (corpus.size <= g.T + 1 && dlg.size <= g.T + 1) { toast("Мало текста: добавь книгу (хотя бы 20 КБ)"); return }
+                  val cores = Runtime.getRuntime().availableProcessors()
+                  val mode = loadSp.selectedItemPosition
+                  val th = when (mode) { 0 -> 1; 1 -> maxOf(1, cores / 2); else -> cores }
+                  training = true
+                  trainBtn.text = "⏸ Стоп"
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  try {
+                      val pm = getSystemService(POWER_SERVICE) as PowerManager
+                      wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "myai:train")
+                      wl?.acquire(8 * 3600 * 1000L)
+                  } catch (e: Throwable) { }
+                  upd("Обучение идёт… держи приложение открытым и телефон на зарядке")
+                  Thread {
+                      val tr = Trainer(g, th)
+                      val rnd = Random()
+                      var ema = 0f
+                      try {
+                          while (training) {
+                              val bsz = maxOf(4, th * 2)
+                              val base = if (g.d <= 128) 3e-3f else 1.5e-3f
+                              val lr = base * minOf(1f, (g.step + 1) / 100f)
+                              val t0 = System.nanoTime()
+                              val loss = tr.step(corpus, dlg, bsz, lr, rnd)
+                              if (loss.isNaN() || loss.isInfinite()) { upd("Обучение разошлось. Создай ИИ заново"); break }
+                              ema = if (ema == 0f) loss else ema * 0.95f + loss * 0.05f
+                              val dt = (System.nanoTime() - t0) / 1e9f
+                              tps = bsz * g.T / dt
+                              lastLoss = ema
+                              if (g.step % 5 == 0) refreshStatus()
+                              if (g.step % 100 == 0) g.save(modelFile)
+                              if (mode == 0) Thread.sleep((dt * 500).toLong())
+                          }
+                      } catch (e: Throwable) {
+                          upd("Ошибка обучения: ${e.message}")
+                      } finally {
+                          tr.close()
+                          try { g.save(modelFile) } catch (e: Throwable) { }
+                          training = false
+                          runOnUiThread {
+                              trainBtn.text = "▶ Учить"
+                              window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                              try { if (wl?.isHeld == true) wl?.release() } catch (e: Throwable) { }
+                          }
+                          upd("Обучение остановлено, модель сохранена")
+                      }
+                  }.start()
+              }
+
+              // ---------- данные ----------
+              private fun appendData(f: File, add: ByteArray, isDlg: Boolean) {
+                  f.appendBytes(add)
+                  if (isDlg) dlg = dlg + add else corpus = corpus + add
+              }
+
+              private fun resetData() {
+                  AlertDialog.Builder(this).setTitle("Удалить все книги и диалоги?")
+                      .setPositiveButton("Удалить") { _, _ ->
+                          corpus = ByteArray(0); dlg = ByteArray(0)
+                          corpusFile.delete(); dlgFile.delete()
+                          upd("Данные удалены (модель осталась)")
+                      }.setNegativeButton("Отмена", null).show()
+              }
+
+              private fun teachDialog(q0: String, a0: String) {
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.VERTICAL
+                  box.setPadding(dp(16), dp(8), dp(16), 0)
+                  val eq = EditText(this); eq.hint = "Вопрос"; eq.setText(q0)
+                  val ea = EditText(this); ea.hint = "Правильный ответ"; ea.setText(a0)
+                  box.addView(eq); box.addView(ea)
+                  AlertDialog.Builder(this).setTitle("Научить ИИ").setView(box)
+                      .setPositiveButton("Запомнить") { _, _ ->
+                          val q = eq.text.toString().trim()
+                          val a = ea.text.toString().trim()
+                          if (q.isNotEmpty() && a.isNotEmpty()) {
+                              val one = Vocab.encode("Вопрос: $q\nОтвет: $a\n\n")
+                              var all = ByteArray(0)
+                              repeat(3) { all += one }
+                              appendData(dlgFile, all, true)
+                              upd("Пример добавлен. Жми «Учить», чтобы ИИ его выучил")
+                          }
+                      }.setNegativeButton("Отмена", null).show()
+              }
+
+              private fun pickBook() {
+                  val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                  i.addCategory(Intent.CATEGORY_OPENABLE)
+                  i.type = "*/*"
+                  startActivityForResult(i, 2)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+                  super.onActivityResult(req, res, data)
+                  val uri = data?.data ?: return
+                  if (res != RESULT_OK || req != 2) return
+                  importBook(uri)
+              }
+
+              private fun importBook(uri: Uri) {
+                  var name = "книга"
+                  contentResolver.query(uri, null, null, null, null)?.use { c ->
+                      val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                      if (i >= 0 && c.moveToFirst()) name = c.getString(i)
+                  }
+                  upd("Читаю «$name»…")
+                  Thread {
+                      try {
+                          val text = readText(uri, name)
+                          val add = Vocab.encode(text) + byteArrayOf(1, 1)
+                          appendData(corpusFile, add, false)
+                          upd("Добавлено «$name»: ${add.size / 1024} КБ текста")
+                      } catch (e: Throwable) {
+                          upd("Ошибка книги: ${e.message}")
+                      }
+                  }.start()
+              }
+
+              private fun readText(uri: Uri, name: String): String {
+                  val ext = name.substringAfterLast('.', "").lowercase()
+                  val ins = contentResolver.openInputStream(uri)!!
+                  return ins.use { s ->
+                      when (ext) {
+                          "pdf" -> PDDocument.load(s).use { d -> PDFTextStripper().getText(d) }
+                          "epub" -> epub(s)
+                          else -> {
+                              val bytes = s.readBytes()
+                              var t = String(bytes, Charsets.UTF_8)
+                              if (t.contains('\uFFFD')) t = String(bytes, charset("windows-1251"))
+                              if (ext == "fb2" || ext == "html" || ext == "htm") strip(t) else t
+                          }
+                      }
+                  }
+              }
+
+              private fun epub(ins: InputStream): String {
+                  val sb = StringBuilder()
+                  ZipInputStream(ins).use { z ->
+                      var e = z.nextEntry
+                      while (e != null) {
+                          val n = e.name.lowercase()
+                          if (n.endsWith(".xhtml") || n.endsWith(".html") || n.endsWith(".htm")) {
+                              sb.append(strip(String(z.readBytes(), Charsets.UTF_8))).append("\n\n")
+                          }
+                          e = z.nextEntry
+                      }
+                  }
+                  return sb.toString()
+              }
+
+              private fun strip(h: String): String =
+                  h.replace(Regex("(?s)<(script|style)[^>]*>.*?</\\1>"), "")
+                      .replace(Regex("(?i)</(p|div|h[1-6]|li|section)>"), "\n\n")
+                      .replace(Regex("<[^>]+>"), "")
+                      .replace("&nbsp;", " ").replace("&amp;", "&")
+                      .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+
+              // ---------- чат ----------
+              private fun addMsg(t: String, me: Boolean = false): TextView {
+                  val tv = TextView(this)
+                  tv.text = t; tv.textSize = 16f
+                  tv.setTextIsSelectable(true)
+                  tv.setPadding(dp(10), dp(8), dp(10), dp(8))
+                  tv.setBackgroundColor(if (me) 0xFFDDEBFF.toInt() else 0xFFF1F1F1.toInt())
+                  val lp = LinearLayout.LayoutParams(MP, WC)
+                  lp.setMargins(0, dp(4), 0, dp(4))
+                  chat.addView(tv, lp)
+                  scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+                  return tv
+              }
+
+              private fun send() {
+                  val q = input.text.toString().trim()
+                  if (q.isEmpty() || chatBusy) return
+                  val g = gpt
+                  if (g == null) { toast("Сначала создай ИИ"); return }
+                  val pb = Vocab.encode(lastEx + "Вопрос: $q\nОтвет:")
+                  if (pb.isEmpty()) return
+                  val ids = IntArray(pb.size) { pb[it].toInt() and 0xFF }
+                  chatBusy = true
+                  sendBtn.isEnabled = false
+                  input.setText("")
+                  addMsg(q, true)
+                  val out = addMsg("…")
+                  Thread {
+                      val sb = StringBuilder()
+                      try {
+                          val w = Gpt.Work(g, false)
+                          g.generate(w, ids, 250, 0.7f, 20, Random(), Gpt.Sink { id ->
+                              sb.append(Vocab.decode(id))
+                              val cur = sb.toString()
+                              runOnUiThread { out.text = cur.trim() }
+                              !(cur.endsWith("\n\n") || cur.contains("\nВопрос"))
+                          })
+                      } catch (e: Throwable) {
+                          sb.append("Ошибка: ${e.message}")
+                      }
+                      val ans = sb.toString().substringBefore("\nВопрос").trim()
+                      lastEx = "Вопрос: $q\nОтвет: $ans\n\n"
+                      runOnUiThread {
+                          out.text = if (ans.isEmpty()) "(пусто)" else ans
+                          val fix = TextView(this)
+                          fix.text = "✏️ Научить правильному ответу"
+                          fix.setTextColor(0xFF1565C0.toInt())
+                          fix.setPadding(dp(10), dp(4), dp(10), dp(8))
+                          fix.setOnClickListener { teachDialog(q, ans) }
+                          chat.addView(fix)
+                          scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+                          chatBusy = false
+                          sendBtn.isEnabled = true
+                      }
+                  }.start()
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  training = false
+              }
+          }
+          EOF
 
       - name: Build APK
-        run: gradle assembleDebug --no-daemon || (sleep 30 && gradle assembleDebug --no-daemon)
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
-          name: RobloxWatch-apk
+          name: app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
