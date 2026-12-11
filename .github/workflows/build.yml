@@ -65,6 +65,8 @@ jobs:
               implementation("androidx.media3:media3-transformer:$m3")
               implementation("androidx.media3:media3-effect:$m3")
               implementation("androidx.media3:media3-common:$m3")
+              implementation("androidx.media3:media3-exoplayer:$m3")
+              implementation("androidx.media3:media3-ui:$m3")
               implementation("androidx.activity:activity-compose:1.9.2")
               implementation(platform("androidx.compose:compose-bom:2024.09.00"))
               implementation("androidx.compose.ui:ui")
@@ -173,7 +175,6 @@ jobs:
           package com.example.cutfx
 
           import android.content.ContentValues
-          import android.content.Context
           import android.media.MediaMetadataRetriever
           import android.net.Uri
           import android.os.Bundle
@@ -182,83 +183,179 @@ jobs:
           import androidx.activity.compose.rememberLauncherForActivityResult
           import androidx.activity.compose.setContent
           import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.horizontalScroll
           import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.verticalScroll
           import androidx.compose.material3.*
           import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
           import androidx.compose.ui.Modifier
           import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.viewinterop.AndroidView
           import androidx.media3.common.MediaItem
           import androidx.media3.common.util.UnstableApi
+          import androidx.media3.exoplayer.ExoPlayer
           import androidx.media3.transformer.*
           import androidx.media3.transformer.Composition
+          import androidx.media3.ui.PlayerView
+          import org.json.JSONArray
+          import org.json.JSONObject
           import java.io.File
+
+          data class Clip(val uri: Uri, val dur: Long, val s: Long, val e: Long)
+          data class Fx(val name: String, val cat: String, val path: String, val green: Boolean, val dur: Long)
+          data class Layer(val fx: Fx, val startMs: Long)
+
+          val CATS = listOf("Лазеры", "Взрывы", "Огонь", "Другое")
 
           @UnstableApi
           class MainActivity : ComponentActivity() {
+              private lateinit var exo: ExoPlayer
+
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  exo = ExoPlayer.Builder(this).build()
                   setContent { MaterialTheme { Screen() } }
               }
 
-              private fun durationMs(uri: Uri): Float {
+              override fun onDestroy() { exo.release(); super.onDestroy() }
+
+              private fun dur(src: Any): Long {
                   val r = MediaMetadataRetriever()
                   return try {
-                      r.setDataSource(this, uri)
-                      (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toFloatOrNull() ?: 1000f)
+                      if (src is Uri) r.setDataSource(this, src) else r.setDataSource(src as String)
+                      r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 1000L
                   } finally { r.release() }
               }
 
-              @OptIn(ExperimentalMaterial3Api::class)
-              @Composable
-              fun Screen() {
-                  var base by remember { mutableStateOf<Uri?>(null) }
-                  var fx by remember { mutableStateOf<Uri?>(null) }
-                  var dur by remember { mutableFloatStateOf(1000f) }
-                  var range by remember { mutableStateOf(0f..1000f) }
-                  var greenKey by remember { mutableStateOf(false) }
-                  var status by remember { mutableStateOf("Выбери видео") }
-                  var busy by remember { mutableStateOf(false) }
-
-                  val pickBase = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) {
-                      if (it != null) { base = it; dur = durationMs(it); range = 0f..dur }
-                  }
-                  val pickFx = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { if (it != null) fx = it }
-
-                  Column(Modifier.fillMaxSize().padding(20.dp).statusBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                      Text("CutFx", style = MaterialTheme.typography.headlineMedium)
-                      Button(onClick = { pickBase.launch("video/*") }) { Text(if (base == null) "Выбрать видео" else "Видео выбрано ✓") }
-                      if (base != null) {
-                          Text("Обрезка: ${(range.start / 1000).toInt()}с – ${(range.endInclusive / 1000).toInt()}с")
-                          RangeSlider(value = range, onValueChange = { range = it }, valueRange = 0f..dur)
-                      }
-                      Button(onClick = { pickFx.launch("video/*") }) { Text(if (fx == null) "Выбрать эффект (взрыв/лазер)" else "Эффект выбран ✓") }
-                      Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                          Switch(checked = greenKey, onCheckedChange = { greenKey = it })
-                          Spacer(Modifier.width(8.dp))
-                          Text(if (greenKey) "Фон эффекта: зелёный" else "Фон эффекта: чёрный")
-                      }
-                      Button(enabled = base != null && !busy, onClick = {
-                          busy = true; status = "Экспорт…"
-                          export(base!!, fx, range.start.toLong(), range.endInclusive.toLong(), if (greenKey) 1 else 0) {
-                              busy = false; status = it
-                          }
-                      }) { Text("Экспорт") }
-                      Text(status)
+              private fun loadFx(): List<Fx> {
+                  val a = JSONArray(getSharedPreferences("fx", 0).getString("l", "[]"))
+                  return (0 until a.length()).map {
+                      val o = a.getJSONObject(it)
+                      Fx(o.getString("n"), o.getString("c"), o.getString("p"), o.getBoolean("g"), o.getLong("d"))
                   }
               }
 
-              private fun export(base: Uri, fx: Uri?, s: Long, e: Long, mode: Int, done: (String) -> Unit) {
-                  val clip = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(s).setEndPositionMs(e).build()
-                  val baseItem = EditedMediaItem.Builder(
-                      MediaItem.Builder().setUri(base).setClippingConfiguration(clip).build()
-                  ).build()
-                  val sequences = mutableListOf(EditedMediaItemSequence(baseItem))
-                  if (fx != null) {
-                      val fxItem = EditedMediaItem.Builder(MediaItem.fromUri(fx))
-                          .setRemoveAudio(true)
-                          .setEffects(Effects(emptyList(), listOf(KeyEffect(mode))))
-                          .build()
-                      sequences.add(EditedMediaItemSequence(fxItem))
+              private fun saveFx(l: List<Fx>) {
+                  val a = JSONArray()
+                  l.forEach { a.put(JSONObject().put("n", it.name).put("c", it.cat).put("p", it.path).put("g", it.green).put("d", it.dur)) }
+                  getSharedPreferences("fx", 0).edit().putString("l", a.toString()).apply()
+              }
+
+              private fun importFx(u: Uri, cat: String, green: Boolean): Fx {
+                  val dir = File(filesDir, "fx").apply { mkdirs() }
+                  val f = File(dir, "${System.currentTimeMillis()}.mp4")
+                  contentResolver.openInputStream(u)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
+                  return Fx("Эффект ${f.nameWithoutExtension.takeLast(4)}", cat, f.absolutePath, green, dur(f.absolutePath))
+              }
+
+              private fun clipItem(c: Clip) = MediaItem.Builder().setUri(c.uri).setClippingConfiguration(
+                  MediaItem.ClippingConfiguration.Builder().setStartPositionMs(c.s).setEndPositionMs(c.e).build()
+              ).build()
+
+              private fun playhead(clips: List<Clip>): Long {
+                  var t = 0L
+                  for (i in 0 until minOf(exo.currentMediaItemIndex, clips.size)) t += clips[i].e - clips[i].s
+                  return t + exo.currentPosition
+              }
+
+              @Composable
+              fun Screen() {
+                  val clips = remember { mutableStateListOf<Clip>() }
+                  val lib = remember { mutableStateListOf<Fx>().apply { addAll(loadFx()) } }
+                  val layers = remember { mutableStateListOf<Layer>() }
+                  var tab by remember { mutableIntStateOf(0) }
+                  var cat by remember { mutableStateOf(CATS[0]) }
+                  var green by remember { mutableStateOf(false) }
+                  var status by remember { mutableStateOf("") }
+                  var busy by remember { mutableStateOf(false) }
+
+                  val addClips = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { l ->
+                      l.forEach { val d = dur(it); clips.add(Clip(it, d, 0, d)) }
+                  }
+                  val addFx = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
+                      if (u != null) { lib.add(importFx(u, cat, green)); saveFx(lib) }
+                  }
+                  LaunchedEffect(clips.toList()) { exo.setMediaItems(clips.map { clipItem(it) }); exo.prepare() }
+
+                  Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                      AndroidView(factory = { PlayerView(it).apply { player = exo } }, modifier = Modifier.fillMaxWidth().height(220.dp))
+                      TabRow(selectedTabIndex = tab) {
+                          listOf("Клипы", "Эффекты", "Экспорт").forEachIndexed { i, t ->
+                              Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
+                          }
+                      }
+                      Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                          when (tab) {
+                              0 -> {
+                                  Button(onClick = { addClips.launch("video/*") }) { Text("+ Добавить видео") }
+                                  clips.forEachIndexed { i, c ->
+                                      Text("Клип ${i + 1}: ${(c.e - c.s) / 1000.0} с")
+                                      RangeSlider(
+                                          value = c.s.toFloat()..c.e.toFloat(),
+                                          onValueChange = { clips[i] = c.copy(s = it.start.toLong(), e = it.endInclusive.toLong()) },
+                                          valueRange = 0f..c.dur.toFloat()
+                                      )
+                                      Row {
+                                          TextButton(onClick = { if (i > 0) { val x = clips.removeAt(i); clips.add(i - 1, x) } }) { Text("↑") }
+                                          TextButton(onClick = { if (i < clips.size - 1) { val x = clips.removeAt(i); clips.add(i + 1, x) } }) { Text("↓") }
+                                          TextButton(onClick = { clips.removeAt(i) }) { Text("✕ удалить") }
+                                      }
+                                  }
+                              }
+                              1 -> {
+                                  Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                      CATS.forEach { c -> FilterChip(selected = cat == c, onClick = { cat = c }, label = { Text(c) }) }
+                                  }
+                                  Row(verticalAlignment = Alignment.CenterVertically) {
+                                      Switch(checked = green, onCheckedChange = { green = it })
+                                      Spacer(Modifier.width(8.dp))
+                                      Text(if (green) "Фон нового эффекта: зелёный" else "Фон нового эффекта: чёрный")
+                                  }
+                                  Button(onClick = { addFx.launch("video/*") }) { Text("+ Импорт эффекта в «$cat»") }
+                                  lib.filter { it.cat == cat }.forEach { f ->
+                                      Row(verticalAlignment = Alignment.CenterVertically) {
+                                          Text(f.name, Modifier.weight(1f))
+                                          Button(onClick = { layers.add(Layer(f, playhead(clips))) }) { Text("В позицию плеера") }
+                                          TextButton(onClick = { lib.remove(f); saveFx(lib) }) { Text("✕") }
+                                      }
+                                  }
+                                  Text("Слои эффектов на таймлайне", style = MaterialTheme.typography.titleMedium)
+                                  layers.forEachIndexed { i, l ->
+                                      Row(verticalAlignment = Alignment.CenterVertically) {
+                                          Text("${l.fx.name} — с ${l.startMs / 1000.0} с", Modifier.weight(1f))
+                                          TextButton(onClick = { layers.removeAt(i) }) { Text("✕") }
+                                      }
+                                  }
+                              }
+                              else -> {
+                                  Button(enabled = clips.isNotEmpty() && !busy, onClick = {
+                                      busy = true; status = "Экспорт…"
+                                      export(clips.toList(), layers.toList()) { busy = false; status = it }
+                                  }) { Text("Экспорт в галерею") }
+                                  Text(status)
+                              }
+                          }
+                      }
+                  }
+              }
+
+              private fun export(clips: List<Clip>, layers: List<Layer>, done: (String) -> Unit) {
+                  val total = clips.sumOf { it.e - it.s }
+                  val base = clips.map { EditedMediaItem.Builder(clipItem(it)).build() }
+                  val seqs = mutableListOf(EditedMediaItemSequence(*base.toTypedArray()))
+                  for (l in layers) {
+                      val len = minOf(l.fx.dur, total - l.startMs)
+                      if (len <= 0) continue
+                      val mi = MediaItem.Builder().setUri(Uri.fromFile(File(l.fx.path))).setClippingConfiguration(
+                          MediaItem.ClippingConfiguration.Builder().setEndPositionMs(len).build()
+                      ).build()
+                      val item = EditedMediaItem.Builder(mi).setRemoveAudio(true)
+                          .setEffects(Effects(emptyList(), listOf(KeyEffect(if (l.fx.green) 1 else 0)))).build()
+                      val b = EditedMediaItemSequence.Builder()
+                      if (l.startMs > 0) b.addGap(l.startMs * 1000)
+                      seqs.add(b.addItem(item).build())
                   }
                   val out = File(cacheDir, "out_${System.currentTimeMillis()}.mp4")
                   val t = Transformer.Builder(this).addListener(object : Transformer.Listener {
@@ -269,7 +366,7 @@ jobs:
                           done("Ошибка: ${exportException.message}")
                       }
                   }).build()
-                  t.start(Composition.Builder(sequences).build(), out.absolutePath)
+                  t.start(Composition.Builder(seqs).build(), out.absolutePath)
               }
 
               private fun saveToGallery(f: File) {
