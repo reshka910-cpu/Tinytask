@@ -1,6 +1,3 @@
-# Положи этот файл в репозиторий как .github/workflows/build.yml
-# Запуск: вкладка Actions -> "Build APK" -> Run workflow (или просто push).
-# APK: внутри запуска, раздел Artifacts -> world-sandbox-apk
 name: Build APK
 on:
   push:
@@ -10,673 +7,284 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - name: Create project files
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Generate project files
         run: |
-          mkdir -p game/www
-          cd game
-          cat > www/index.html <<'EOF_HTML'
-          <!DOCTYPE html>
-          <html lang="ru"><head><meta charset="utf-8">
-          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-          <title>World Sandbox</title>
-          <style>
-          *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
-          html,body{margin:0;height:100%;background:#b5dcf2;overflow:hidden;font-family:system-ui,sans-serif}
-          #map{position:fixed;left:0;top:0;width:100%;height:100%;touch-action:none;display:block}
-          .box{position:fixed;background:rgba(0,0,0,.62);color:#fff;padding:6px 10px;border-radius:10px;font-size:13px;pointer-events:none}
-          #hud{left:6px;top:6px;max-width:48vw}
-          #top{right:6px;top:6px;font-size:12px;min-width:140px}
-          #bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:6px;padding:6px 8px calc(6px + env(safe-area-inset-bottom));align-items:center;overflow-x:auto;background:rgba(0,0,0,.6)}
-          #bar button{flex:0 0 auto;min-width:44px;height:40px;border:0;border-radius:10px;background:#fff;font-size:19px}
-          #bar button.on{background:#ffd54a;box-shadow:0 0 0 2px #fff inset}
-          #bar label{flex:0 0 auto;color:#fff;font-size:18px;display:flex;align-items:center;gap:4px}
-          #bar input[type=range]{width:90px}
-          #toast{position:fixed;left:50%;top:18%;transform:translateX(-50%);background:rgba(0,0,0,.8);color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;max-width:80vw;text-align:center;display:none;pointer-events:none}
-          #load{position:fixed;inset:0;background:#102a43;color:#fff;display:flex;align-items:center;justify-content:center;font-size:18px;z-index:9}
-          </style></head><body>
-          <canvas id="map"></canvas>
-          <div id="hud" class="box">...</div>
-          <div id="top" class="box"></div>
-          <div id="bar">
-          <button id="t-pan">✋</button><button id="t-select" class="on">👆</button><button id="t-brush">🖌️</button>
-          <button id="t-erase">🧽</button><button id="t-fill">🎯</button>
-          <button id="b-go">▶️</button><button id="b-clear">🗑️</button><button id="b-reset">⟲</button>
-          <label>🖌<input type="range" id="brush" min="6" max="80" value="26"></label>
-          <label>⏩<input type="range" id="speed" min="1" max="10" value="5"></label>
-          <label><input type="checkbox" id="landing" checked>🚢</label>
-          </div>
-          <div id="toast"></div>
-          <div id="load">Загрузка…</div>
-          <script src="core.js"></script>
-          <script src="app.js"></script>
-          </body></html>
-          EOF_HTML
-          cat > www/core.js <<'EOF_CORE'
-          (function (root, factory) {
-            if (typeof module === 'object' && module.exports) module.exports = factory();
-            else root.Core = factory();
-          })(typeof self !== 'undefined' ? self : this, function () {
-            'use strict';
-            var CELL = 0.25, LAT_TOP = 84, LAT_BOT = -58;
-            var GW = Math.round(360 / CELL), GH = Math.round((LAT_TOP - LAT_BOT) / CELL);
+          mkdir -p $(dirname settings.gradle.kts)
+          cat > settings.gradle.kts <<'EOF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "CutFx"
+          include(":app")
+          EOF_FILE
+          mkdir -p $(dirname build.gradle.kts)
+          cat > build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.20" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
+          }
+          EOF_FILE
+          mkdir -p $(dirname gradle.properties)
+          cat > gradle.properties <<'EOF_FILE'
+          org.gradle.jvmargs=-Xmx3g
+          android.useAndroidX=true
+          EOF_FILE
+          mkdir -p $(dirname app/build.gradle.kts)
+          cat > app/build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+          android {
+              namespace = "com.example.cutfx"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.cutfx"
+                  minSdk = 29
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              buildFeatures { compose = true }
+          }
+          dependencies {
+              val m3 = "1.5.1"
+              implementation("androidx.media3:media3-transformer:$m3")
+              implementation("androidx.media3:media3-effect:$m3")
+              implementation("androidx.media3:media3-common:$m3")
+              implementation("androidx.activity:activity-compose:1.9.2")
+              implementation(platform("androidx.compose:compose-bom:2024.09.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.material3:material3")
+          }
+          EOF_FILE
+          mkdir -p $(dirname app/src/main/AndroidManifest.xml)
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="CutFx" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p $(dirname app/src/main/java/com/example/cutfx/KeyEffect.kt)
+          cat > app/src/main/java/com/example/cutfx/KeyEffect.kt <<'EOF_FILE'
+          package com.example.cutfx
 
-            // features: [{rings:[[[lon,lat],...],...]}]; value in grid = feature index + 1
-            function rasterize(features, cfg) {
-              var W = cfg.GW, H = cfg.GH, C = cfg.CELL, TOP = cfg.TOP;
-              var grid = new Uint16Array(W * H);
-              var filled = new Int32Array(features.length);
-              for (var f = 0; f < features.length; f++) {
-                var rings = features[f].rings, id = f + 1;
-                var minLat = 1e9, maxLat = -1e9, minLon = 1e9, maxLon = -1e9;
-                var buckets = {};
-                for (var r = 0; r < rings.length; r++) {
-                  var ring = rings[r], n = ring.length;
-                  // unwrap longitudes so a ring crossing the antimeridian is continuous
-                  var lons = new Array(n), cur = ring[0][0], rmin = cur, rmax = cur;
-                  lons[0] = cur;
-                  for (var u = 1; u < n; u++) {
-                    var dl = ring[u][0] - ring[u - 1][0];
-                    if (dl > 180) dl -= 360; else if (dl < -180) dl += 360;
-                    cur += dl; lons[u] = cur;
-                    if (cur < rmin) rmin = cur; if (cur > rmax) rmax = cur;
+          import android.content.Context
+          import android.opengl.GLES20
+          import androidx.media3.common.VideoFrameProcessingException
+          import androidx.media3.common.util.GlProgram
+          import androidx.media3.common.util.GlUtil
+          import androidx.media3.common.util.Size
+          import androidx.media3.common.util.UnstableApi
+          import androidx.media3.effect.BaseGlShaderProgram
+          import androidx.media3.effect.GlEffect
+          import androidx.media3.effect.GlShaderProgram
+
+          /** mode 0 = убрать чёрный фон (взрывы, лазеры, огонь), mode 1 = убрать зелёный фон (хромакей) */
+          @UnstableApi
+          class KeyEffect(private val mode: Int) : GlEffect {
+              override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
+                  KeyProgram(useHdr, mode)
+          }
+
+          @UnstableApi
+          private class KeyProgram(useHdr: Boolean, mode: Int) : BaseGlShaderProgram(useHdr, 1) {
+              private val program = GlProgram(VERT, FRAG)
+
+              init {
+                  program.setBufferAttribute(
+                      "aFramePosition", GlUtil.getNormalizedCoordinateBounds(),
+                      GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE
+                  )
+                  program.setFloatsUniform("uTransformationMatrix", GlUtil.create4x4IdentityMatrix())
+                  program.setFloatsUniform("uTexTransformationMatrix", GlUtil.create4x4IdentityMatrix())
+                  program.setFloatUniform("uMode", mode.toFloat())
+              }
+
+              override fun configure(inputWidth: Int, inputHeight: Int): Size = Size(inputWidth, inputHeight)
+
+              override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+                  try {
+                      program.use()
+                      program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                      program.bindAttributesAndUniforms()
+                      GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                  } catch (e: GlUtil.GlException) {
+                      throw VideoFrameProcessingException(e, presentationTimeUs)
                   }
-                  var shifts = [0];
-                  if (rmax > 180) shifts.push(-360);
-                  if (rmin < -180) shifts.push(360);
-                  for (var i = 0; i < n; i++) {
-                    var j = (i + 1) % n;
-                    var lat1 = ring[i][1], lat2 = ring[j][1];
-                    if (lons[i] < minLon) minLon = lons[i]; if (lons[i] > maxLon) maxLon = lons[i];
-                    if (lat1 < minLat) minLat = lat1; if (lat1 > maxLat) maxLat = lat1;
-                    if (lat1 === lat2) continue;
-                    for (var sh = 0; sh < shifts.length; sh++) {
-                      var lo1 = lons[i] + shifts[sh], lo2 = lons[j] + shifts[sh];
-                      var lowLat = lat1 < lat2 ? lat1 : lat2, highLat = lat1 < lat2 ? lat2 : lat1;
-                      var lowLon = lat1 < lat2 ? lo1 : lo2, highLon = lat1 < lat2 ? lo2 : lo1;
-                      var y0 = Math.floor((TOP - highLat) / C - 0.5) + 1;
-                      var y1 = Math.floor((TOP - lowLat) / C - 0.5);
-                      if (y0 < 0) y0 = 0;
-                      if (y1 > H - 1) y1 = H - 1;
-                      for (var y = y0; y <= y1; y++) {
-                        var yc = TOP - (y + 0.5) * C;
-                        var x = lowLon + (yc - lowLat) * (highLon - lowLon) / (highLat - lowLat);
-                        (buckets[y] || (buckets[y] = [])).push(x);
+              }
+
+              override fun release() {
+                  super.release()
+                  try { program.delete() } catch (e: GlUtil.GlException) { throw VideoFrameProcessingException(e) }
+              }
+
+              companion object {
+                  const val VERT = """
+          attribute vec4 aFramePosition;
+          uniform mat4 uTransformationMatrix;
+          uniform mat4 uTexTransformationMatrix;
+          varying vec2 vTexSamplingCoord;
+          void main() {
+            gl_Position = uTransformationMatrix * aFramePosition;
+            vec4 t = uTexTransformationMatrix * vec4(aFramePosition.x * 0.5 + 0.5, aFramePosition.y * 0.5 + 0.5, 0.0, 1.0);
+            vTexSamplingCoord = t.xy;
+          }"""
+                  const val FRAG = """
+          precision mediump float;
+          uniform sampler2D uTexSampler;
+          uniform float uMode;
+          varying vec2 vTexSamplingCoord;
+          void main() {
+            vec4 c = texture2D(uTexSampler, vTexSamplingCoord);
+            float a;
+            if (uMode > 0.5) {
+              a = 1.0 - smoothstep(0.1, 0.35, c.g - max(c.r, c.b));
+            } else {
+              a = clamp(max(c.r, max(c.g, c.b)) * 1.5, 0.0, 1.0);
+            }
+            gl_FragColor = vec4(c.rgb, a);
+          }"""
+              }
+          }
+          EOF_FILE
+          mkdir -p $(dirname app/src/main/java/com/example/cutfx/MainActivity.kt)
+          cat > app/src/main/java/com/example/cutfx/MainActivity.kt <<'EOF_FILE'
+          package com.example.cutfx
+
+          import android.content.ContentValues
+          import android.content.Context
+          import android.media.MediaMetadataRetriever
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.MediaStore
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.compose.setContent
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.unit.dp
+          import androidx.media3.common.MediaItem
+          import androidx.media3.common.util.UnstableApi
+          import androidx.media3.transformer.*
+          import java.io.File
+
+          @UnstableApi
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent { MaterialTheme { Screen() } }
+              }
+
+              private fun durationMs(uri: Uri): Float {
+                  val r = MediaMetadataRetriever()
+                  return try {
+                      r.setDataSource(this, uri)
+                      (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toFloatOrNull() ?: 1000f)
+                  } finally { r.release() }
+              }
+
+              @OptIn(ExperimentalMaterial3Api::class)
+              @Composable
+              fun Screen() {
+                  var base by remember { mutableStateOf<Uri?>(null) }
+                  var fx by remember { mutableStateOf<Uri?>(null) }
+                  var dur by remember { mutableFloatStateOf(1000f) }
+                  var range by remember { mutableStateOf(0f..1000f) }
+                  var greenKey by remember { mutableStateOf(false) }
+                  var status by remember { mutableStateOf("Выбери видео") }
+                  var busy by remember { mutableStateOf(false) }
+
+                  val pickBase = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) {
+                      if (it != null) { base = it; dur = durationMs(it); range = 0f..dur }
+                  }
+                  val pickFx = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { if (it != null) fx = it }
+
+                  Column(Modifier.fillMaxSize().padding(20.dp).statusBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                      Text("CutFx", style = MaterialTheme.typography.headlineMedium)
+                      Button(onClick = { pickBase.launch("video/*") }) { Text(if (base == null) "Выбрать видео" else "Видео выбрано ✓") }
+                      if (base != null) {
+                          Text("Обрезка: ${(range.start / 1000).toInt()}с – ${(range.endInclusive / 1000).toInt()}с")
+                          RangeSlider(value = range, onValueChange = { range = it }, valueRange = 0f..dur)
                       }
-                    }
+                      Button(onClick = { pickFx.launch("video/*") }) { Text(if (fx == null) "Выбрать эффект (взрыв/лазер)" else "Эффект выбран ✓") }
+                      Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                          Switch(checked = greenKey, onCheckedChange = { greenKey = it })
+                          Spacer(Modifier.width(8.dp))
+                          Text(if (greenKey) "Фон эффекта: зелёный" else "Фон эффекта: чёрный")
+                      }
+                      Button(enabled = base != null && !busy, onClick = {
+                          busy = true; status = "Экспорт…"
+                          export(base!!, fx, range.start.toLong(), range.endInclusive.toLong(), if (greenKey) 1 else 0) {
+                              busy = false; status = it
+                          }
+                      }) { Text("Экспорт") }
+                      Text(status)
                   }
-                }
-                var cnt = 0;
-                for (var key in buckets) {
-                  var xs = buckets[key];
-                  xs.sort(function (u, v) { return u - v; });
-                  var base = (+key) * W;
-                  for (var k = 0; k + 1 < xs.length; k += 2) {
-                    var s = Math.ceil((xs[k] + 180) / C - 0.5);
-                    var e = Math.ceil((xs[k + 1] + 180) / C - 0.5) - 1;
-                    if (s < 0) s = 0;
-                    if (e > W - 1) e = W - 1;
-                    for (var xx = s; xx <= e; xx++) if (!grid[base + xx]) { grid[base + xx] = id; cnt++; }
+              }
+
+              private fun export(base: Uri, fx: Uri?, s: Long, e: Long, mode: Int, done: (String) -> Unit) {
+                  val clip = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(s).setEndPositionMs(e).build()
+                  val baseItem = EditedMediaItem.Builder(
+                      MediaItem.Builder().setUri(base).setClippingConfiguration(clip).build()
+                  ).build()
+                  val sequences = mutableListOf(EditedMediaItemSequence(baseItem))
+                  if (fx != null) {
+                      val fxItem = EditedMediaItem.Builder(MediaItem.fromUri(fx))
+                          .setRemoveAudio(true)
+                          .setEffects(Effects(emptyList(), listOf(KeyEffect(mode))))
+                          .build()
+                      sequences.add(EditedMediaItemSequence(fxItem))
                   }
-                }
-                if (cnt === 0 && minLat <= maxLat) {
-                  var mid = (minLon + maxLon) / 2; if (mid > 180) mid -= 360; if (mid < -180) mid += 360;
-                  var cx = Math.floor((mid + 180) / C);
-                  var cy = Math.floor((TOP - (minLat + maxLat) / 2) / C);
-                  if (cx >= 0 && cx < W && cy >= 0 && cy < H && !grid[cy * W + cx]) { grid[cy * W + cx] = id; cnt = 1; }
-                }
-                filled[f] = cnt;
+                  val out = File(cacheDir, "out_${System.currentTimeMillis()}.mp4")
+                  val t = Transformer.Builder(this).addListener(object : Transformer.Listener {
+                      override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                          saveToGallery(out); done("Готово: Movies/CutFx")
+                      }
+                      override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                          done("Ошибка: ${exportException.message}")
+                      }
+                  }).build()
+                  t.start(Composition.Builder(sequences).build(), out.absolutePath)
               }
-              return { grid: grid, filled: filled };
-            }
 
-            function Sim(origin, GW_, GH_, n, rowW) {
-              this.GW = GW_; this.GH = GH_; this.n = n; this.rowW = rowW;
-              this.origin = origin; this.N = GW_ * GH_;
-              this.owner = new Uint16Array(origin);
-              this.plan = new Uint16Array(this.N);
-              this.queued = new Uint8Array(this.N);
-              this.queues = {}; this.pending = {};
-              this.R = 2; this.landing = true; this.onCell = null;
-              this.cen = new Float64Array((n + 1) * 2);
-              var sx = new Float64Array(n + 1), sy = new Float64Array(n + 1), cn = new Float64Array(n + 1);
-              for (var i = 0; i < this.N; i++) {
-                var o = origin[i];
-                if (o) { sx[o] += i % GW_; sy[o] += (i / GW_) | 0; cn[o]++; }
-              }
-              for (var c = 1; c <= n; c++) if (cn[c]) { this.cen[c * 2] = sx[c] / cn[c]; this.cen[c * 2 + 1] = sy[c] / cn[c]; }
-              this._area();
-            }
-            Sim.prototype._area = function () {
-              this.area = new Float64Array(this.n + 1); this.total = 0;
-              for (var i = 0; i < this.N; i++) {
-                var o = this.owner[i];
-                if (o) { var w = this.rowW[(i / this.GW) | 0]; this.area[o] += w; this.total += w; }
-              }
-            };
-            Sim.prototype.reset = function () {
-              this.owner.set(this.origin); this.plan.fill(0); this.queued.fill(0);
-              this.queues = {}; this.pending = {}; this._area();
-            };
-            Sim.prototype.paint = function (cx, cy, r, actor) {
-              var GW_ = this.GW, GH_ = this.GH, ri = Math.ceil(r), lim = r * r + 0.5;
-              var x0 = Math.floor(cx), y0 = Math.floor(cy);
-              for (var dy = -ri; dy <= ri; dy++) {
-                var y = y0 + dy; if (y < 0 || y >= GH_) continue;
-                for (var dx = -ri; dx <= ri; dx++) {
-                  var x = x0 + dx; if (x < 0 || x >= GW_) continue;
-                  if (dx * dx + dy * dy > lim) continue;
-                  var i = y * GW_ + x;
-                  if (!this.origin[i] || this.plan[i] === actor) continue;
-                  this.plan[i] = actor;
-                  if (this.onCell) this.onCell(i);
-                }
-              }
-            };
-            Sim.prototype.fillOwner = function (actor, target) {
-              var c = 0;
-              for (var i = 0; i < this.N; i++) if (this.owner[i] === target && this.plan[i] !== actor) { this.plan[i] = actor; c++; }
-              return c;
-            };
-            Sim.prototype.clearPlan = function (actor) {
-              for (var i = 0; i < this.N; i++) if (this.plan[i] === actor) this.plan[i] = 0;
-            };
-            Sim.prototype._near = function (i, a) {
-              var GW_ = this.GW, GH_ = this.GH, R = this.R, x = i % GW_, y = (i / GW_) | 0;
-              for (var dy = -R; dy <= R; dy++) {
-                var yy = y + dy; if (yy < 0 || yy >= GH_) continue;
-                for (var dx = -R; dx <= R; dx++) {
-                  var xx = x + dx; if (xx < 0 || xx >= GW_) continue;
-                  if (this.owner[yy * GW_ + xx] === a) return true;
-                }
-              }
-              return false;
-            };
-            Sim.prototype.rebuild = function () {
-              this.queued.fill(0); this.queues = {}; this.pending = {};
-              for (var i = 0; i < this.N; i++) {
-                var a = this.plan[i];
-                if (!a || this.owner[i] === a) continue;
-                (this.pending[a] || (this.pending[a] = [])).push(i);
-                var q = this.queues[a] || (this.queues[a] = []);
-                if (this._near(i, a)) { this.queued[i] = 1; q.push(i); }
-              }
-            };
-            Sim.prototype.hasActive = function () { for (var k in this.queues) return true; return false; };
-            Sim.prototype._capture = function (c, a, q) {
-              var prev = this.owner[c], GW_ = this.GW, GH_ = this.GH;
-              var w = this.rowW[(c / GW_) | 0];
-              this.owner[c] = a; this.area[prev] -= w; this.area[a] += w;
-              if (this.onCell) this.onCell(c);
-              var x = c % GW_, y = (c / GW_) | 0, R = this.R;
-              for (var dy = -R; dy <= R; dy++) {
-                var yy = y + dy; if (yy < 0 || yy >= GH_) continue;
-                for (var dx = -R; dx <= R; dx++) {
-                  var xx = x + dx; if (xx < 0 || xx >= GW_) continue;
-                  var j = yy * GW_ + xx;
-                  if (this.plan[j] === a && this.owner[j] !== a && !this.queued[j]) { this.queued[j] = 1; q.push(j); }
-                }
-              }
-            };
-            Sim.prototype._land = function (a, q) {
-              var p = this.pending[a];
-              if (!p || !p.length) return false;
-              var best = -1, bd = 1e18, tries = 0, GW_ = this.GW;
-              var cx = this.cen[a * 2], cy = this.cen[a * 2 + 1];
-              while (tries < 40 && p.length) {
-                var k = (Math.random() * p.length) | 0, c = p[k];
-                if (this.plan[c] !== a || this.owner[c] === a) { p[k] = p[p.length - 1]; p.pop(); continue; }
-                tries++;
-                var dx = (c % GW_) - cx, dy = ((c / GW_) | 0) - cy, d = dx * dx + dy * dy;
-                if (d < bd) { bd = d; best = c; }
-              }
-              if (best < 0) return false;
-              this.queued[best] = 1; q.push(best);
-              return true;
-            };
-            // each active actor captures up to n cells; returns number captured
-            Sim.prototype.step = function (n) {
-              var captured = 0;
-              for (var key in this.queues) {
-                var a = +key, q = this.queues[key], left = n;
-                while (left > 0) {
-                  if (!q.length) {
-                    if (!(this.landing && this._land(a, q))) { delete this.queues[key]; break; }
+              private fun saveToGallery(f: File) {
+                  val v = ContentValues().apply {
+                      put(MediaStore.Video.Media.DISPLAY_NAME, f.name)
+                      put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                      put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CutFx")
                   }
-                  var idx = (Math.random() * q.length) | 0, c = q[idx];
-                  q[idx] = q[q.length - 1]; q.pop(); this.queued[c] = 0;
-                  if (this.plan[c] !== a || this.owner[c] === a) continue;
-                  this._capture(c, a, q); left--; captured++;
-                }
+                  val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v) ?: return
+                  contentResolver.openOutputStream(uri)?.use { o -> f.inputStream().use { it.copyTo(o) } }
+                  f.delete()
               }
-              return captured;
-            };
-            Sim.prototype.top = function (k) {
-              var arr = [], area = this.area;
-              for (var o = 1; o <= this.n; o++) if (area[o] > 0) arr.push(o);
-              arr.sort(function (u, v) { return area[v] - area[u]; });
-              return arr.slice(0, k);
-            };
-            return { CELL: CELL, LAT_TOP: LAT_TOP, LAT_BOT: LAT_BOT, GW: GW, GH: GH, rasterize: rasterize, Sim: Sim };
-          });
-          EOF_CORE
-          cat > www/app.js <<'EOF_APP'
-          (function () {
-          'use strict';
-          const GW = Core.GW, GH = Core.GH, N = GW * GH;
-          const FW = 128, FH = 96;
-          const pack = (r, g, b) => ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
-          function hsl(h, s, l) {
-            s /= 100; l /= 100;
-            const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
-            const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
-            return pack(Math.round(255 * f(0)), Math.round(255 * f(8)), Math.round(255 * f(4)));
           }
-          const dark = c => pack(((c & 255) * 0.55) | 0, (((c >> 8) & 255) * 0.55) | 0, (((c >> 16) & 255) * 0.55) | 0);
-          const mix = (c, d, t) => pack(
-            ((c & 255) * (1 - t) + (d & 255) * t) | 0,
-            (((c >> 8) & 255) * (1 - t) + ((d >> 8) & 255) * t) | 0,
-            (((c >> 16) & 255) * (1 - t) + ((d >> 16) & 255) * t) | 0);
-          const SEA = pack(181, 220, 242);
-          const $ = id => document.getElementById(id);
-          const cv = $('map'), ctx = cv.getContext('2d');
-          const off = document.createElement('canvas'); off.width = GW; off.height = GH;
-          const octx = off.getContext('2d');
-          const img = octx.createImageData(GW, GH);
-          const px = new Uint32Array(img.data.buffer);
-          let feats, origin, sim, nOf = 0, dn = null;
-          const flags = [], fb = [], ac = [];
-          let bx0, bw, by0, bh, wrap;
-          let ready = false, tool = 'select', actor = 0, running = false;
-          let W = 0, H = 0, DPR = 1, z = 1, ox = 0, oy = 0, fitZ = 1, need = true;
-          let dx0 = 1e9, dy0 = 1e9, dx1 = -1, dy1 = -1, dirty = false;
-
-          function toast(t) {
-            const e = $('toast'); e.textContent = t; e.style.display = 'block';
-            clearTimeout(toast.t); toast.t = setTimeout(() => e.style.display = 'none', 2600);
-          }
-          const tick = () => new Promise(r => setTimeout(r, 20));
-          function nameOf(o) {
-            const f = feats[o - 1];
-            if (dn && f.flag) { try { const r = dn.of(f.flag.toUpperCase()); if (r && r.toLowerCase() !== f.flag) return r; } catch (e) {} }
-            return f.name;
-          }
-          function loadFlag(a2) {
-            return new Promise(res => {
-              const im = new Image();
-              im.onload = () => {
-                try {
-                  const c = document.createElement('canvas'); c.width = FW; c.height = FH;
-                  const x = c.getContext('2d', { willReadFrequently: true });
-                  x.drawImage(im, 0, 0, FW, FH);
-                  res(new Uint32Array(x.getImageData(0, 0, FW, FH).data.buffer.slice(0)));
-                } catch (e) { res(null); }
-              };
-              im.onerror = () => res(null);
-              im.src = 'flags/' + a2 + '.svg';
-            });
-          }
-          function pix(i) {
-            const ow = sim.owner, o = ow[i];
-            if (!o) return SEA;
-            const x = i % GW, y = (i / GW) | 0, fp = flags[o];
-            const g = origin[i]; // flag of the owner is stretched over the ORIGINAL shape of the land it covers
-            let c;
-            if (!fp) c = fb[o];
-            else {
-              const ux = (wrap[g] && x < GW / 2) ? x + GW : x;
-              let fx = ((ux - bx0[g]) * FW / bw[g]) | 0, fy = ((y - by0[g]) * FH / bh[g]) | 0;
-              fx = fx < 0 ? 0 : fx >= FW ? FW - 1 : fx; fy = fy < 0 ? 0 : fy >= FH ? FH - 1 : fy;
-              c = fp[fy * FW + fx];
-            }
-            if ((x > 0 && ow[i - 1] !== o) || (x < GW - 1 && ow[i + 1] !== o) ||
-                (y > 0 && ow[i - GW] !== o) || (y < GH - 1 && ow[i + GW] !== o)) c = dark(c);
-            else if ((x > 0 && origin[i - 1] !== g) || (x < GW - 1 && origin[i + 1] !== g) ||
-                (y > 0 && origin[i - GW] !== g) || (y < GH - 1 && origin[i + GW] !== g)) c = mix(c, 0xff000000, 0.3);
-            const p = sim.plan[i];
-            if (p && p !== o) c = mix(c, ac[p], (((x + y) >> 2) & 1) ? 0.65 : 0.35);
-            return c;
-          }
-          function mark(x, y) {
-            if (x - 1 < dx0) dx0 = Math.max(0, x - 1); if (x + 1 > dx1) dx1 = Math.min(GW - 1, x + 1);
-            if (y - 1 < dy0) dy0 = Math.max(0, y - 1); if (y + 1 > dy1) dy1 = Math.min(GH - 1, y + 1);
-            dirty = true; need = true;
-          }
-          function updateCell(i) {
-            const x = i % GW, y = (i / GW) | 0;
-            px[i] = pix(i);
-            if (x > 0) px[i - 1] = pix(i - 1);
-            if (x < GW - 1) px[i + 1] = pix(i + 1);
-            if (y > 0) px[i - GW] = pix(i - GW);
-            if (y < GH - 1) px[i + GW] = pix(i + GW);
-            mark(x, y);
-          }
-          function fullRender() {
-            for (let i = 0; i < N; i++) px[i] = pix(i);
-            dx0 = 0; dy0 = 0; dx1 = GW - 1; dy1 = GH - 1; dirty = true; need = true;
-          }
-          function flush() {
-            if (!dirty) return;
-            octx.putImageData(img, 0, 0, dx0, dy0, dx1 - dx0 + 1, dy1 - dy0 + 1);
-            dx0 = dy0 = 1e9; dx1 = dy1 = -1; dirty = false;
-          }
-          function fit() { fitZ = Math.min(W / GW, H / GH); z = fitZ; ox = (W - GW * z) / 2; oy = (H - GH * z) / 2; }
-          function resize() {
-            DPR = window.devicePixelRatio || 1; W = innerWidth; H = innerHeight;
-            cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); fit(); need = true;
-          }
-          function clampView() {
-            const mw = GW * z, mh = GH * z;
-            ox = Math.min(W * 0.8, Math.max(W * 0.2 - mw, ox));
-            oy = Math.min(H * 0.8, Math.max(H * 0.2 - mh, oy));
-          }
-          function zoomAt(sx, sy, f) {
-            const wx = (sx - ox) / z, wy = (sy - oy) / z;
-            z = Math.max(fitZ * 0.7, Math.min(80, z * f));
-            ox = sx - wx * z; oy = sy - wy * z; clampView(); need = true;
-          }
-          function draw() {
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.fillStyle = '#b5dcf2'; ctx.fillRect(0, 0, cv.width, cv.height);
-            ctx.setTransform(DPR * z, 0, 0, DPR * z, DPR * ox, DPR * oy);
-            ctx.imageSmoothingEnabled = z < 3;
-            ctx.drawImage(off, 0, 0);
-          }
-          // ---------- input ----------
-          const ptrs = new Map();
-          let stroke = false, moved = false, multi = false, downPos = { x: 0, y: 0 }, pinch = null;
-          const brushPx = () => +$('brush').value;
-          function paintAt(x, y, prev) {
-            const r = Math.max(0.5, brushPx() / z), val = tool === 'erase' ? 0 : actor;
-            const cx = (x - ox) / z, cy = (y - oy) / z;
-            if (prev) {
-              const px0 = (prev.x - ox) / z, py0 = (prev.y - oy) / z;
-              const d = Math.hypot(cx - px0, cy - py0), st = Math.max(1, Math.ceil(d / Math.max(0.5, r * 0.5)));
-              for (let k = 1; k <= st; k++) sim.paint(px0 + (cx - px0) * k / st, py0 + (cy - py0) * k / st, r, val);
-            } else sim.paint(cx, cy, r, val);
-          }
-          function startPinch() {
-            const a = [...ptrs.values()];
-            pinch = { d: Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1, x: (a[0].x + a[1].x) / 2, y: (a[0].y + a[1].y) / 2 };
-          }
-          function doPinch() {
-            const a = [...ptrs.values()];
-            const d = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1, x = (a[0].x + a[1].x) / 2, y = (a[0].y + a[1].y) / 2;
-            zoomAt(pinch.x, pinch.y, d / pinch.d);
-            ox += x - pinch.x; oy += y - pinch.y; clampView();
-            pinch = { d, x, y };
-          }
-          function tap(x, y) {
-            const cx = Math.floor((x - ox) / z), cy = Math.floor((y - oy) / z);
-            if (cx < 0 || cy < 0 || cx >= GW || cy >= GH) return;
-            const o = sim.owner[cy * GW + cx];
-            if (tool === 'select') {
-              if (!o) { toast('Это море 🌊'); return; }
-              actor = o; setTool('brush'); toast(nameOf(o) + ': рисуй зону захвата 🖌️');
-            } else if (tool === 'fill') {
-              if (!actor) { toast('Сначала выбери страну 👆'); return; }
-              if (!o) return;
-              if (o === actor) { toast('Это уже его территория'); return; }
-              sim.fillOwner(actor, o); fullRender(); if (running) sim.rebuild();
-            }
-            hud();
-          }
-          cv.addEventListener('pointerdown', e => {
-            if (!ready) return;
-            cv.setPointerCapture(e.pointerId);
-            ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-            if (ptrs.size === 2) { multi = true; stroke = false; startPinch(); }
-            else if (ptrs.size === 1) {
-              multi = false; moved = false; downPos = { x: e.clientX, y: e.clientY };
-              if (tool === 'brush' || tool === 'erase') {
-                if (tool === 'brush' && !actor) { toast('Сначала выбери страну 👆'); return; }
-                stroke = true; paintAt(e.clientX, e.clientY, null);
-              }
-            }
-          });
-          cv.addEventListener('pointermove', e => {
-            const p = ptrs.get(e.pointerId); if (!p) return;
-            const x0 = p.x, y0 = p.y; p.x = e.clientX; p.y = e.clientY;
-            if (ptrs.size >= 2) { doPinch(); return; }
-            if (!moved && Math.hypot(p.x - downPos.x, p.y - downPos.y) > 8) moved = true;
-            if (stroke) paintAt(p.x, p.y, { x: x0, y: y0 });
-            else if (moved && tool !== 'brush' && tool !== 'erase') { ox += p.x - x0; oy += p.y - y0; clampView(); need = true; }
-          });
-          function up(e) {
-            const was = ptrs.size; ptrs.delete(e.pointerId);
-            if (was === 1) {
-              if (stroke) { stroke = false; if (running) sim.rebuild(); hud(); }
-              else if (!moved && !multi && e.type === 'pointerup') tap(e.clientX, e.clientY);
-              multi = false;
-            } else { moved = true; pinch = null; }
-          }
-          cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
-          cv.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.2 : 1 / 1.2); }, { passive: false });
-          // ---------- UI ----------
-          function setTool(t) {
-            tool = t;
-            for (const k of ['pan', 'select', 'brush', 'erase', 'fill']) $('t-' + k).classList.toggle('on', k === t);
-          }
-          for (const k of ['pan', 'select', 'brush', 'erase', 'fill']) $('t-' + k).onclick = () => {
-            if ((k === 'brush' || k === 'fill') && !actor) { toast('Сначала выбери страну 👆'); setTool('select'); return; }
-            setTool(k);
-          };
-          $('b-go').onclick = () => {
-            if (!ready) return;
-            if (running) { running = false; }
-            else {
-              sim.rebuild();
-              if (!sim.hasActive()) { toast('Нарисуй зону захвата 🖌️ или тапни 🎯 по стране'); return; }
-              running = true;
-            }
-            hud();
-          };
-          $('b-clear').onclick = () => { if (!actor) return; sim.clearPlan(actor); fullRender(); if (running) sim.rebuild(); hud(); };
-          $('b-reset').onclick = () => {
-            if (!confirm('Сбросить карту к началу?')) return;
-            running = false; sim.reset(); fullRender(); hud();
-          };
-          $('landing').onchange = () => { sim.landing = $('landing').checked; };
-          function hud() {
-            $('b-go').textContent = running ? '⏸️' : '▶️';
-            const pct = o => (100 * sim.area[o] / sim.total).toFixed(1);
-            $('hud').textContent = actor
-              ? nameOf(actor) + ': ' + pct(actor) + '% суши · ' + (running ? 'захват идёт' : 'пауза')
-              : '👆 Выбери страну на карте';
-            const t = sim.top(5).map(o => nameOf(o) + ' ' + pct(o) + '%');
-            $('top').innerHTML = '🏆<br>' + t.join('<br>');
-          }
-          // ---------- loop ----------
-          let last = performance.now(), acc = 0;
-          function frame(t) {
-            const dt = Math.min(0.1, (t - last) / 1000); last = t;
-            if (ready && running) {
-              acc += 150 * Math.pow(1.6, +$('speed').value - 1) * dt;
-              const n = Math.floor(acc); acc -= n;
-              if (n > 0) sim.step(n);
-              if (!sim.hasActive()) { running = false; hud(); toast('Захват завершён ✅'); }
-            }
-            if (ready) { flush(); if (need) { draw(); need = false; } }
-            requestAnimationFrame(frame);
-          }
-          // ---------- init ----------
-          async function init() {
-            const setLoad = t => { $('load').textContent = t; };
-            try {
-              if (window.Intl && Intl.DisplayNames) dn = new Intl.DisplayNames(['ru'], { type: 'region' });
-              setLoad('Загрузка карты…');
-              feats = (await (await fetch('world.json')).json()).features;
-              nOf = feats.length;
-              setLoad('Построение территорий…'); await tick();
-              const r = Core.rasterize(feats, { GW, GH, CELL: Core.CELL, TOP: Core.LAT_TOP });
-              origin = r.grid;
-              const mnx = new Int32Array(nOf + 1).fill(1e9), mxx = new Int32Array(nOf + 1).fill(-1);
-              const mny = new Int32Array(nOf + 1).fill(1e9), mxy = new Int32Array(nOf + 1).fill(-1);
-              for (let i = 0; i < N; i++) {
-                const o = origin[i]; if (!o) continue;
-                const x = i % GW, y = (i / GW) | 0;
-                if (x < mnx[o]) mnx[o] = x; if (x > mxx[o]) mxx[o] = x;
-                if (y < mny[o]) mny[o] = y; if (y > mxy[o]) mxy[o] = y;
-              }
-              wrap = new Uint8Array(nOf + 1);
-              for (let o = 1; o <= nOf; o++) if (mxx[o] >= 0 && mnx[o] < GW * 0.1 && mxx[o] > GW * 0.9) {
-                wrap[o] = 1; mnx[o] = 1e9; mxx[o] = -1;
-              }
-              for (let i = 0; i < N; i++) {
-                const o = origin[i]; if (!o || !wrap[o]) continue;
-                let x = i % GW; if (x < GW / 2) x += GW;
-                if (x < mnx[o]) mnx[o] = x; if (x > mxx[o]) mxx[o] = x;
-              }
-              bx0 = mnx; by0 = mny;
-              bw = new Float32Array(nOf + 1); bh = new Float32Array(nOf + 1);
-              for (let o = 1; o <= nOf; o++) { bw[o] = Math.max(1, mxx[o] - mnx[o] + 1); bh[o] = Math.max(1, mxy[o] - mny[o] + 1); }
-              for (let o = 1; o <= nOf; o++) { fb[o] = hsl((o * 53) % 360, 55, 62); ac[o] = hsl((o * 137.5) % 360, 95, 50); }
-              const list = [];
-              for (let o = 1; o <= nOf; o++) if (feats[o - 1].flag && r.filled[o - 1] > 0) list.push(o);
-              let done = 0;
-              for (let k = 0; k < list.length; k += 16) {
-                await Promise.all(list.slice(k, k + 16).map(async o => { flags[o] = await loadFlag(feats[o - 1].flag); done++; }));
-                setLoad('Флаги ' + done + '/' + list.length);
-              }
-              const rowW = new Float64Array(GH);
-              for (let y = 0; y < GH; y++) rowW[y] = Math.cos((Core.LAT_TOP - (y + 0.5) * Core.CELL) * Math.PI / 180);
-              sim = new Core.Sim(origin, GW, GH, nOf, rowW);
-              sim.onCell = updateCell;
-              resize(); fullRender(); flush(); hud();
-              ready = true; $('load').style.display = 'none';
-              toast('👆 страна → 🖌️ рисуй зону → ▶️ старт. 🎯 тап = целая страна. Два пальца = зум');
-            } catch (e) { setLoad('Ошибка: ' + e.message); }
-          }
-          addEventListener('resize', () => { resize(); });
-          setInterval(() => { if (ready) hud(); }, 500);
-          requestAnimationFrame(frame);
-          init();
-          })();
-          EOF_APP
-          cat > prep.js <<'EOF_PREP'
-          const fs = require('fs');
-          const { feature } = require('topojson-client');
-          const topo = JSON.parse(fs.readFileSync('node_modules/world-atlas/countries-50m.json', 'utf8'));
-          const fc = feature(topo, topo.objects.countries);
-          let cc = [];
-          try { cc = JSON.parse(fs.readFileSync('cc.json', 'utf8')); } catch (e) { console.log('cc.json missing'); }
-          const num2a2 = {};
-          for (const c of cc) if (c.ccn3 && c.cca2) num2a2[c.ccn3] = c.cca2.toLowerCase();
-          const over = { Kosovo: 'xk', France: 'fr', Norway: 'no' };
-          fs.mkdirSync('www/flags', { recursive: true });
-          const out = []; let withFlag = 0;
-          for (const f of fc.features) {
-            const name = (f.properties && f.properties.name) || '';
-            const id = f.id !== undefined && f.id !== null ? String(f.id).padStart(3, '0') : null;
-            if (id === '010' || !f.geometry) continue; // Antarctica
-            let a2 = (id && num2a2[id]) || over[name] || null;
-            if (a2) {
-              const src = 'node_modules/flag-icons/flags/4x3/' + a2 + '.svg';
-              if (fs.existsSync(src)) { fs.copyFileSync(src, 'www/flags/' + a2 + '.svg'); withFlag++; } else a2 = null;
-            }
-            const g = f.geometry, polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates, rings = [];
-            for (const p of polys) for (const r of p) rings.push(r.map(c => [Math.round(c[0] * 1000) / 1000, Math.round(c[1] * 1000) / 1000]));
-            out.push({ name, flag: a2, rings });
-          }
-          fs.writeFileSync('www/world.json', JSON.stringify({ features: out }));
-          console.log('countries', out.length, 'with flags', withFlag);
-          if (withFlag < 100) { console.error('Too few flags matched (check cc.json / flag-icons)'); process.exit(1); }
-          EOF_PREP
-          cat > test.js <<'EOF_TEST'
-          const assert = require('assert');
-          const Core = require('./www/core.js');
-          const cfg = { GW: 40, GH: 20, CELL: 1, TOP: 10 };
-          const rect = (l, r, b, t) => [[l, b], [r, b], [r, t], [l, t], [l, b]];
-          const feats = [
-            { rings: [rect(-180, -170, -10, 10)] },                                   // 1 A
-            { rings: [rect(-170, -160, -10, 10)] },                                   // 2 B
-            { rings: [rect(-150, -145, -3, 3)] },                                     // 3 island
-            { rings: [rect(-158, -152, -9, 9), rect(-156, -154, -4, 4)] },            // 4 ring with hole
-            { rings: [rect(-141, -140.9, 8.1, 8.2)] },                                // 5 tiny
-          ];
-          const r = Core.rasterize(feats, cfg);
-          assert.deepStrictEqual(Array.from(r.filled), [200, 200, 30, 92, 1], 'raster counts ' + Array.from(r.filled));
-          const rowW = new Float64Array(20).fill(1);
-          const mk = () => new Core.Sim(r.grid, 40, 20, 5, rowW);
-          const run = (s) => { let g = 0; while (s.hasActive() && g++ < 5000) s.step(7); assert(g < 5000, 'no termination'); };
-          const landTotal = 200 + 200 + 30 + 92 + 1;
-
-          let s = mk(); assert.strictEqual(s.total, landTotal);
-          // 1: A -> B by adjacency
-          s.fillOwner(1, 2); s.rebuild(); run(s);
-          for (let i = 0; i < s.N; i++) if (r.grid[i] === 2) assert.strictEqual(s.owner[i], 1);
-          assert.strictEqual(s.area[1], 400); assert.strictEqual(s.area[2], 0);
-          // 2: island without landing stays, with landing captured
-          s.reset(); s.landing = false; s.fillOwner(1, 3); s.rebuild(); run(s);
-          for (let i = 0; i < s.N; i++) if (r.grid[i] === 3) assert.strictEqual(s.owner[i], 3);
-          s.reset(); s.landing = true; s.fillOwner(1, 3); s.rebuild(); run(s);
-          for (let i = 0; i < s.N; i++) if (r.grid[i] === 3) assert.strictEqual(s.owner[i], 1);
-          // 3: conservation
-          let sum = 0; for (let o = 1; o <= 5; o++) sum += s.area[o]; assert.strictEqual(Math.round(sum), landTotal);
-          // 4: brush only on land, eraser
-          s.reset(); s.paint(5, 5, 2, 1);
-          let planned = 0; for (let i = 0; i < s.N; i++) if (s.plan[i] === 1) { planned++; assert(r.grid[i] > 0); }
-          assert(planned > 5);
-          s.paint(25, 0.5, 3, 1); // water/edge: only land cells get planned
-          for (let i = 0; i < s.N; i++) if (s.plan[i]) assert(r.grid[i] > 0);
-          s.paint(5, 5, 2, 0); assert.strictEqual(s.plan[5 * 40 + 5], 0);
-          // 5: two actors swap
-          s.reset(); s.fillOwner(1, 2); s.fillOwner(2, 1); s.rebuild(); run(s);
-          for (let i = 0; i < s.N; i++) { if (r.grid[i] === 1) assert.strictEqual(s.owner[i], 2); if (r.grid[i] === 2) assert.strictEqual(s.owner[i], 1); }
-          // 6: plan added while running + rebuild keeps state; top()
-          s.reset(); s.fillOwner(3, 4); s.rebuild(); s.step(5); s.fillOwner(3, 1); s.rebuild(); run(s);
-          assert.deepStrictEqual(s.top(1), [3]);
-          // 7: hole is not captured/painted
-          s.reset(); s.fillOwner(1, 4); let hole = 0; for (let i = 0; i < s.N; i++) if (s.plan[i]) hole++; assert.strictEqual(hole, 92);
-          // 8: ring crossing the antimeridian (uncut, with 360-jump edges) and the same shape pre-cut
-          {
-            const c2 = { GW: 40, GH: 20, CELL: 9, TOP: 90 };
-            const jump = [[171, -9], [-171, -9], [-171, 9], [171, 9], [171, -9]];
-            const cut = [rect(171, 180, -9, 9), rect(-180, -171, -9, 9)];
-            const rr = Core.rasterize([{ rings: [jump] }, { rings: cut }], c2);
-            assert.strictEqual(rr.filled[0], 4, 'antimeridian jump ring ' + rr.filled[0]);
-            const solo = Core.rasterize([{ rings: [jump] }], c2).grid, solo2 = Core.rasterize([{ rings: cut }], c2).grid;
-            assert.deepStrictEqual(Array.from(solo), Array.from(solo2), 'cut and uncut give same raster');
-            // no full-width strip
-            let row = 0; for (let x = 0; x < 40; x++) if (solo[9 * 40 + x]) row++; assert.strictEqual(row, 2);
-          }
-          console.log('ALL TESTS PASSED');
-          EOF_TEST
-          cat > package.json <<'EOF_PKG'
-          {"name":"world-sandbox","version":"1.0.0","private":true,"dependencies":{"@capacitor/android":"^6.0.0","@capacitor/cli":"^6.0.0","@capacitor/core":"^6.0.0","flag-icons":"^7.0.0","topojson-client":"^3.1.0","world-atlas":"^2.0.2"}}
-          EOF_PKG
-          cat > capacitor.config.json <<'EOF_CAP'
-          {"appId":"com.sandbox.worldwar","appName":"World Sandbox","webDir":"www"}
-          EOF_CAP
-
-      - name: Install deps and prepare map data
-        working-directory: game
-        run: |
-          npm install --no-audit --no-fund
-          curl -fsSL https://raw.githubusercontent.com/mledoze/countries/master/countries.json -o cc.json || curl -fsSL https://raw.githubusercontent.com/mledoze/countries/master/dist/countries.json -o cc.json
-          node prep.js
-      - name: Test game logic
-        working-directory: game
-        run: node test.js
-      - name: Add Android platform
-        working-directory: game
-        run: |
-          npx cap add android
-          npx cap sync android
-          sed -i 's/<activity/<activity android:screenOrientation="sensorLandscape"/' android/app/src/main/AndroidManifest.xml
-          grep -c sensorLandscape android/app/src/main/AndroidManifest.xml
-      - name: Build debug APK
-        working-directory: game/android
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          EOF_FILE
+      - run: gradle assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: world-sandbox-apk
-          path: game/android/app/build/outputs/apk/debug/app-debug.apk
+          name: CutFx-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
