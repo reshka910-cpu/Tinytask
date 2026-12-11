@@ -19,7 +19,7 @@ jobs:
           java-version: 17
       - name: Create project files
         run: |
-          mkdir -p game/www game/test_dummy && rmdir game/test_dummy
+          mkdir -p game/www
           cd game
           cat > www/index.html <<'EOF_HTML'
           <!DOCTYPE html>
@@ -78,20 +78,37 @@ jobs:
                 var buckets = {};
                 for (var r = 0; r < rings.length; r++) {
                   var ring = rings[r], n = ring.length;
+                  // unwrap longitudes so a ring crossing the antimeridian is continuous
+                  var lons = new Array(n), cur = ring[0][0], rmin = cur, rmax = cur;
+                  lons[0] = cur;
+                  for (var u = 1; u < n; u++) {
+                    var dl = ring[u][0] - ring[u - 1][0];
+                    if (dl > 180) dl -= 360; else if (dl < -180) dl += 360;
+                    cur += dl; lons[u] = cur;
+                    if (cur < rmin) rmin = cur; if (cur > rmax) rmax = cur;
+                  }
+                  var shifts = [0];
+                  if (rmax > 180) shifts.push(-360);
+                  if (rmin < -180) shifts.push(360);
                   for (var i = 0; i < n; i++) {
-                    var p = ring[i], q = ring[(i + 1) % n];
-                    if (p[0] < minLon) minLon = p[0]; if (p[0] > maxLon) maxLon = p[0];
-                    if (p[1] < minLat) minLat = p[1]; if (p[1] > maxLat) maxLat = p[1];
-                    if (p[1] === q[1]) continue;
-                    var a = p[1] < q[1] ? p : q, b = p[1] < q[1] ? q : p;
-                    var y0 = Math.floor((TOP - b[1]) / C - 0.5) + 1;
-                    var y1 = Math.floor((TOP - a[1]) / C - 0.5);
-                    if (y0 < 0) y0 = 0;
-                    if (y1 > H - 1) y1 = H - 1;
-                    for (var y = y0; y <= y1; y++) {
-                      var yc = TOP - (y + 0.5) * C;
-                      var x = a[0] + (yc - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
-                      (buckets[y] || (buckets[y] = [])).push(x);
+                    var j = (i + 1) % n;
+                    var lat1 = ring[i][1], lat2 = ring[j][1];
+                    if (lons[i] < minLon) minLon = lons[i]; if (lons[i] > maxLon) maxLon = lons[i];
+                    if (lat1 < minLat) minLat = lat1; if (lat1 > maxLat) maxLat = lat1;
+                    if (lat1 === lat2) continue;
+                    for (var sh = 0; sh < shifts.length; sh++) {
+                      var lo1 = lons[i] + shifts[sh], lo2 = lons[j] + shifts[sh];
+                      var lowLat = lat1 < lat2 ? lat1 : lat2, highLat = lat1 < lat2 ? lat2 : lat1;
+                      var lowLon = lat1 < lat2 ? lo1 : lo2, highLon = lat1 < lat2 ? lo2 : lo1;
+                      var y0 = Math.floor((TOP - highLat) / C - 0.5) + 1;
+                      var y1 = Math.floor((TOP - lowLat) / C - 0.5);
+                      if (y0 < 0) y0 = 0;
+                      if (y1 > H - 1) y1 = H - 1;
+                      for (var y = y0; y <= y1; y++) {
+                        var yc = TOP - (y + 0.5) * C;
+                        var x = lowLon + (yc - lowLat) * (highLon - lowLon) / (highLat - lowLat);
+                        (buckets[y] || (buckets[y] = [])).push(x);
+                      }
                     }
                   }
                 }
@@ -109,7 +126,8 @@ jobs:
                   }
                 }
                 if (cnt === 0 && minLat <= maxLat) {
-                  var cx = Math.floor(((minLon + maxLon) / 2 + 180) / C);
+                  var mid = (minLon + maxLon) / 2; if (mid > 180) mid -= 360; if (mid < -180) mid += 360;
+                  var cx = Math.floor((mid + 180) / C);
                   var cy = Math.floor((TOP - (minLat + maxLat) / 2) / C);
                   if (cx >= 0 && cx < W && cy >= 0 && cy < H && !grid[cy * W + cx]) { grid[cy * W + cx] = id; cnt = 1; }
                 }
@@ -252,7 +270,7 @@ jobs:
           (function () {
           'use strict';
           const GW = Core.GW, GH = Core.GH, N = GW * GH;
-          const FW = 128, FH = 96, TW = 32, TH = 24;
+          const FW = 128, FH = 96;
           const pack = (r, g, b) => ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
           function hsl(h, s, l) {
             s /= 100; l /= 100;
@@ -308,18 +326,19 @@ jobs:
             const ow = sim.owner, o = ow[i];
             if (!o) return SEA;
             const x = i % GW, y = (i / GW) | 0, fp = flags[o];
+            const g = origin[i]; // flag of the owner is stretched over the ORIGINAL shape of the land it covers
             let c;
             if (!fp) c = fb[o];
-            else if (o === origin[i]) {
-              const ux = (wrap[o] && x < GW / 2) ? x + GW : x;
-              let fx = ((ux - bx0[o]) * FW / bw[o]) | 0, fy = ((y - by0[o]) * FH / bh[o]) | 0;
+            else {
+              const ux = (wrap[g] && x < GW / 2) ? x + GW : x;
+              let fx = ((ux - bx0[g]) * FW / bw[g]) | 0, fy = ((y - by0[g]) * FH / bh[g]) | 0;
               fx = fx < 0 ? 0 : fx >= FW ? FW - 1 : fx; fy = fy < 0 ? 0 : fy >= FH ? FH - 1 : fy;
               c = fp[fy * FW + fx];
-            } else {
-              c = fp[(((y % TH) * FH / TH) | 0) * FW + (((x % TW) * FW / TW) | 0)];
             }
             if ((x > 0 && ow[i - 1] !== o) || (x < GW - 1 && ow[i + 1] !== o) ||
                 (y > 0 && ow[i - GW] !== o) || (y < GH - 1 && ow[i + GW] !== o)) c = dark(c);
+            else if ((x > 0 && origin[i - 1] !== g) || (x < GW - 1 && origin[i + 1] !== g) ||
+                (y > 0 && origin[i - GW] !== g) || (y < GH - 1 && origin[i + GW] !== g)) c = mix(c, 0xff000000, 0.3);
             const p = sim.plan[i];
             if (p && p !== o) c = mix(c, ac[p], (((x + y) >> 2) & 1) ? 0.65 : 0.35);
             return c;
@@ -615,6 +634,18 @@ jobs:
           assert.deepStrictEqual(s.top(1), [3]);
           // 7: hole is not captured/painted
           s.reset(); s.fillOwner(1, 4); let hole = 0; for (let i = 0; i < s.N; i++) if (s.plan[i]) hole++; assert.strictEqual(hole, 92);
+          // 8: ring crossing the antimeridian (uncut, with 360-jump edges) and the same shape pre-cut
+          {
+            const c2 = { GW: 40, GH: 20, CELL: 9, TOP: 90 };
+            const jump = [[171, -9], [-171, -9], [-171, 9], [171, 9], [171, -9]];
+            const cut = [rect(171, 180, -9, 9), rect(-180, -171, -9, 9)];
+            const rr = Core.rasterize([{ rings: [jump] }, { rings: cut }], c2);
+            assert.strictEqual(rr.filled[0], 4, 'antimeridian jump ring ' + rr.filled[0]);
+            const solo = Core.rasterize([{ rings: [jump] }], c2).grid, solo2 = Core.rasterize([{ rings: cut }], c2).grid;
+            assert.deepStrictEqual(Array.from(solo), Array.from(solo2), 'cut and uncut give same raster');
+            // no full-width strip
+            let row = 0; for (let x = 0; x < 40; x++) if (solo[9 * 40 + x]) row++; assert.strictEqual(row, 2);
+          }
           console.log('ALL TESTS PASSED');
           EOF_TEST
           cat > package.json <<'EOF_PKG'
