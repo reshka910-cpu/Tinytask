@@ -283,7 +283,22 @@ jobs:
               }
           }
           EOF_FILE
-      - run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Build
+        run: |
+          set +e
+          gradle assembleDebug --no-daemon --console=plain > build.log 2>&1
+          code=$?
+          if [ $code -ne 0 ]; then
+            grep -E -A6 "^e: |What went wrong" build.log | head -40 > errors.txt
+            echo "::error title=Причина::$(sed ':a;N;$!ba;s/\n/%0A/g' errors.txt)"
+            cat errors.txt
+          fi
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
       - uses: actions/upload-artifact@v4
         with:
           name: CutFx-debug-apk
