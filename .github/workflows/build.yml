@@ -1,403 +1,408 @@
-name: Build APK
+name: Build Pixel City APK
+
 on:
-  push:
   workflow_dispatch:
+  push:
+    branches: [main, master]
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.9
-      - name: Generate project files
+
+      - name: Generate game project
         run: |
-          mkdir -p $(dirname settings.gradle.kts)
-          cat > settings.gradle.kts <<'EOF_FILE'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
-          rootProject.name = "CutFx"
-          include(":app")
-          EOF_FILE
-          mkdir -p $(dirname build.gradle.kts)
-          cat > build.gradle.kts <<'EOF_FILE'
-          plugins {
-              id("com.android.application") version "8.7.3" apply false
-              id("org.jetbrains.kotlin.android") version "2.0.20" apply false
-              id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
-          }
-          EOF_FILE
-          mkdir -p $(dirname gradle.properties)
-          cat > gradle.properties <<'EOF_FILE'
-          org.gradle.jvmargs=-Xmx3g
-          android.useAndroidX=true
-          EOF_FILE
-          mkdir -p $(dirname app/build.gradle.kts)
-          cat > app/build.gradle.kts <<'EOF_FILE'
-          plugins {
-              id("com.android.application")
-              id("org.jetbrains.kotlin.android")
-              id("org.jetbrains.kotlin.plugin.compose")
-          }
-          android {
-              namespace = "com.example.cutfx"
-              compileSdk = 35
-              defaultConfig {
-                  applicationId = "com.example.cutfx"
-                  minSdk = 29
-                  targetSdk = 35
-                  versionCode = 1
-                  versionName = "1.0"
-              }
-              compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-              kotlinOptions { jvmTarget = "17" }
-              buildFeatures { compose = true }
-          }
-          dependencies {
-              val m3 = "1.5.1"
-              implementation("androidx.media3:media3-transformer:$m3")
-              implementation("androidx.media3:media3-effect:$m3")
-              implementation("androidx.media3:media3-common:$m3")
-              implementation("androidx.media3:media3-exoplayer:$m3")
-              implementation("androidx.media3:media3-ui:$m3")
-              implementation("androidx.activity:activity-compose:1.9.2")
-              implementation(platform("androidx.compose:compose-bom:2024.09.00"))
-              implementation("androidx.compose.ui:ui")
-              implementation("androidx.compose.material3:material3")
-          }
-          EOF_FILE
-          mkdir -p $(dirname app/src/main/AndroidManifest.xml)
-          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <application android:label="CutFx" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-                  <activity android:name=".MainActivity" android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          EOF_FILE
-          mkdir -p $(dirname app/src/main/java/com/example/cutfx/KeyEffect.kt)
-          cat > app/src/main/java/com/example/cutfx/KeyEffect.kt <<'EOF_FILE'
-          package com.example.cutfx
+          set -e
+          mkdir -p app/www
+          cd app
+          npm init -y >/dev/null
+          npm i @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 --silent
+          cat > www/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+          <title>Pixel City</title>
+          <style>html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}canvas{display:block;width:100vw;height:100vh;image-rendering:pixelated;touch-action:none}</style>
+          </head><body><canvas id="c"></canvas>
+          <script>
+          'use strict';
+          const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+          let W=320,H=180;
+          const T=16,P=14,PX=P*T;
+          const rnd=(a,b)=>a+Math.random()*(b-a);
+          const mod=(a,n)=>((a%n)+n)%n;
+          const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+          const adiff=(a,b)=>{let d=(b-a)%(2*Math.PI);if(d>Math.PI)d-=2*Math.PI;if(d<-Math.PI)d+=2*Math.PI;return d};
+          function hash(x,y,s){let h=(Math.imul(x|0,374761393)+Math.imul(y|0,668265263)+Math.imul(s|0,1274126177))|0;h=Math.imul(h^(h>>>13),1274126177);h^=h>>>16;return (h>>>0)/4294967296}
+          const F=(c,x,y,w,h)=>{ctx.fillStyle=c;ctx.fillRect(x,y,w,h)};
 
-          import android.content.Context
-          import android.opengl.GLES20
-          import androidx.media3.common.VideoFrameProcessingException
-          import androidx.media3.common.util.GlProgram
-          import androidx.media3.common.util.GlUtil
-          import androidx.media3.common.util.Size
-          import androidx.media3.common.util.UnstableApi
-          import androidx.media3.effect.BaseGlShaderProgram
-          import androidx.media3.effect.GlEffect
-          import androidx.media3.effect.GlShaderProgram
+          /* ---------- input ---------- */
+          const keys={};let actEdge=false;
+          const joy={id:null,bx:0,by:0,x:0,y:0};
+          const btns=[{k:'fire',x:0,y:0,r:15,id:null,l:'FIRE'},{k:'act',x:0,y:0,r:13,id:null,l:'E'},{k:'brake',x:0,y:0,r:12,id:null,l:'BRK'}];
+          const touchDev=('ontouchstart' in window)||(navigator.maxTouchPoints>0);
+          function layoutBtns(){btns[0].x=W-28;btns[0].y=H-34;btns[1].x=W-66;btns[1].y=H-24;btns[2].x=W-34;btns[2].y=H-76}
+          function resize(){W=Math.max(260,Math.round(H*innerWidth/innerHeight));cv.width=W;cv.height=H;ctx.imageSmoothingEnabled=false;layoutBtns()}
+          addEventListener('resize',resize);resize();
+          addEventListener('keydown',e=>{if(!keys[e.code]&&(e.code=='KeyE'||e.code=='Enter'))actEdge=true;keys[e.code]=true;if(state=='title')start();e.preventDefault()});
+          addEventListener('keyup',e=>{keys[e.code]=false});
+          addEventListener('contextmenu',e=>e.preventDefault());
+          const px=e=>e.clientX*W/innerWidth,py=e=>e.clientY*H/innerHeight;
+          cv.addEventListener('pointerdown',e=>{e.preventDefault();if(state=='title'){start();return}
+           const x=px(e),y=py(e);
+           for(const b of btns){if(b.id===null&&Math.hypot(x-b.x,y-b.y)<b.r+7){b.id=e.pointerId;if(b.k=='act')actEdge=true;return}}
+           if(joy.id===null&&x<W*.55){joy.id=e.pointerId;joy.bx=x;joy.by=y;joy.x=joy.y=0}});
+          cv.addEventListener('pointermove',e=>{if(e.pointerId!==joy.id)return;const R=20;let dx=px(e)-joy.bx,dy=py(e)-joy.by;const d=Math.hypot(dx,dy);
+           if(d>R){joy.bx+=dx/d*(d-R);joy.by+=dy/d*(d-R);dx=px(e)-joy.bx;dy=py(e)-joy.by}
+           joy.x=dx/R;joy.y=dy/R});
+          function rel(e){if(e.pointerId===joy.id){joy.id=null;joy.x=joy.y=0}for(const b of btns)if(b.id===e.pointerId)b.id=null}
+          cv.addEventListener('pointerup',rel);cv.addEventListener('pointercancel',rel);
+          function getInput(){let mx=0,my=0;
+           if(keys.ArrowLeft||keys.KeyA)mx-=1;if(keys.ArrowRight||keys.KeyD)mx+=1;if(keys.ArrowUp||keys.KeyW)my-=1;if(keys.ArrowDown||keys.KeyS)my+=1;
+           if(joy.id!==null){mx+=joy.x;my+=joy.y}
+           const l=Math.hypot(mx,my);if(l>1){mx/=l;my/=l}
+           const act=actEdge;actEdge=false;
+           return{mx,my,act,fire:!!(keys.Space||btns[0].id!==null),brake:!!(keys.ShiftLeft||keys.ShiftRight||btns[2].id!==null)}}
 
-          /** mode 0 = убрать чёрный фон (взрывы, лазеры, огонь), mode 1 = убрать зелёный фон (хромакей) */
-          @UnstableApi
-          class KeyEffect(private val mode: Int) : GlEffect {
-              override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-                  KeyProgram(useHdr, mode)
-          }
+          /* ---------- audio ---------- */
+          let AC=null;
+          function beep(f,d,type,v,sl){try{if(!AC)AC=new(window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),g=AC.createGain(),t=AC.currentTime;
+           o.type=type||'square';o.frequency.setValueAtTime(f,t);if(sl)o.frequency.exponentialRampToValueAtTime(Math.max(20,f+sl),t+d);
+           g.gain.setValueAtTime(v||.05,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g);g.connect(AC.destination);o.start(t);o.stop(t+d)}catch(e){}}
 
-          @UnstableApi
-          private class KeyProgram(useHdr: Boolean, mode: Int) : BaseGlShaderProgram(useHdr, 1) {
-              private val program = GlProgram(VERT, FRAG)
+          /* ---------- world ---------- */
+          function tile(tx,ty){const m=mod(tx,P),n=mod(ty,P);if(m<4||n<4)return 0;if(m==4||m==13||n==4||n==13)return 1;
+           const r=hash(Math.floor(tx/P),Math.floor(ty/P),7);if(r<.68)return 2;if(r<.84)return hash(tx,ty,3)<.16?5:3;return 4}
+          const solidAt=(x,y)=>{const t=tile(Math.floor(x/T),Math.floor(y/T));return t==2||t==5};
+          const blocked=(x,y,r)=>solidAt(x-r,y-r)||solidAt(x+r,y-r)||solidAt(x-r,y+r)||solidAt(x+r,y+r);
+          const ROOF=['#8a5a44','#6b7a8f','#9a8f7a','#7a5c8c','#5f8a7a','#a35d5d','#7d7d86','#b59a5a'];
+          const ROOFD=['#5e3b2b','#46526a','#6e6552','#523d62','#3f6254','#733e3e','#52525a','#85703b'];
+          const ROOFL=['#a7745a','#8798b0','#b8ad97','#9577a8','#7aa896','#c27878','#9d9da6','#d3b873'];
+          const CARCOL=['#c33','#36c','#3a3','#dd3','#e8e8e8','#a5a','#e83','#555'];
+          const PCOL=['#c44','#48c','#4a4','#cc4','#a5a','#eee','#e84','#58a'];
+          const MMC=['#555','#999','#3a4056','#2a6','#777','#2a6'];
 
-              init {
-                  program.setBufferAttribute(
-                      "aFramePosition", GlUtil.getNormalizedCoordinateBounds(),
-                      GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE
-                  )
-                  program.setFloatsUniform("uTransformationMatrix", GlUtil.create4x4IdentityMatrix())
-                  program.setFloatsUniform("uTexTransformationMatrix", GlUtil.create4x4IdentityMatrix())
-                  program.setFloatUniform("uMode", mode.toFloat())
-              }
+          /* ---------- state ---------- */
+          let state='title',gt=0,heat=0,money=0,curStars=0,toastT=0,toastS='',deadT=0,deadMsg='',bustT=0,hurtCD=0,spawnT=0,saveT=0,mmT=0;
+          const player={x:72,y:72,a:1,hp:100,car:null,cool:0};
+          const cam={x:72,y:72};
+          let cars=[],peds=[],bullets=[],parts=[],picks=[],job=null;
+          try{const s=JSON.parse(localStorage.getItem('pixelcity')||'{}');money=s.m||0}catch(e){}
+          function save(){try{localStorage.setItem('pixelcity',JSON.stringify({m:money}))}catch(e){}}
+          function toast(s){toastS=s;toastT=2.5}
 
-              override fun configure(inputWidth: Int, inputHeight: Int): Size = Size(inputWidth, inputHeight)
+          function mkCar(x,y,a,cop){const base=rnd(55,85);return{x,y,a,v:0,hp:100,col:cop?'#f4f4f4':CARCOL[(Math.random()*8)|0],look:cop?'cop':'civ',cop:!!cop,drv:'ai',
+           dir:Math.round(a/(Math.PI/2))&3,base,inter:'',blk:0,sh:0,off:0,shoot:1,inp:null,dead:0}}
+          function mkPed(x,y){return{x,y,a:rnd(0,6.28),t:rnd(1,3),fl:0,fa:0,hp:2,dead:0,col:PCOL[(Math.random()*8)|0]}}
+          function roadSpawn(a,b){for(let i=0;i<14;i++){const an=rnd(0,6.283),d=rnd(a,b),x=player.x+Math.cos(an)*d,y=player.y+Math.sin(an)*d;
+           const tx=Math.floor(x/T),ty=Math.floor(y/T),m=mod(tx,P),n=mod(ty,P),bx=Math.floor(tx/P)*PX,by=Math.floor(ty/P)*PX;
+           if(m<4&&n>=4){const dir=m<2?1:3;return{x:bx+(dir==1?20:44),y,dir}}
+           if(n<4&&m>=4){const dir=n<2?2:0;return{y:by+(dir==2?20:44),x,dir}}}return null}
+          function spawnCar(a,b,cop){const s=roadSpawn(a,b);if(!s)return null;
+           for(const o of cars)if(Math.hypot(o.x-s.x,o.y-s.y)<45)return null;
+           const c=mkCar(s.x,s.y,s.dir*Math.PI/2,cop);c.v=c.base*.8;cars.push(c);return c}
+          function spawnPed(a,b){for(let i=0;i<10;i++){const an=rnd(0,6.283),d=rnd(a,b),x=player.x+Math.cos(an)*d,y=player.y+Math.sin(an)*d;
+           const t=tile(Math.floor(x/T),Math.floor(y/T));if(t==1||t==3||t==4){peds.push(mkPed(x,y));return}}}
+          const snapI=v=>Math.floor(v/PX)*PX+32;
+          function newJob(){const a=rnd(0,6.283),d=rnd(500,900);job={st:0,x:snapI(player.x+Math.cos(a)*d),y:snapI(player.y+Math.sin(a)*d),t:0,rew:0}}
+          function populate(){const c=mkCar(20,120,Math.PI/2,false);c.drv=null;c.col='#e33';cars.push(c);
+           for(let i=0;i<18;i++)spawnCar(70,420,false);for(let i=0;i<26;i++)spawnPed(50,380);newJob()}
 
-              override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
-                  try {
-                      program.use()
-                      program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-                      program.bindAttributesAndUniforms()
-                      GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-                  } catch (e: GlUtil.GlException) {
-                      throw VideoFrameProcessingException(e, presentationTimeUs)
-                  }
-              }
+          /* ---------- helpers ---------- */
+          function scare(x,y,r){for(const p of peds)if(!p.dead&&p.fl<=0&&Math.hypot(p.x-x,p.y-y)<r){p.fl=5;p.fa=Math.atan2(p.y-y,p.x-x)+rnd(-.4,.4)}}
+          function killPed(p,byP){if(p.dead)return;p.dead=1;p.t=14;
+           for(let i=0;i<6;i++)parts.push({x:p.x,y:p.y,vx:rnd(-30,30),vy:rnd(-30,30),life:.5,col:'#a11',s:2});
+           beep(140,.15,'sawtooth',.06,-80);if(byP)heat=Math.min(5,heat+.55);
+           const r=Math.random();if(r<.6)picks.push({x:p.x,y:p.y,k:'$',v:(5+Math.random()*25)|0,t:50});else if(r<.72)picks.push({x:p.x,y:p.y,k:'h',v:30,t:50});
+           scare(p.x,p.y,90)}
+          function explode(c){c.dead=1;beep(60,.5,'sawtooth',.15,-30);
+           for(let i=0;i<26;i++)parts.push({x:c.x,y:c.y,vx:rnd(-90,90),vy:rnd(-90,90),life:rnd(.3,.9),col:Math.random()<.5?'#f92':'#fd4',s:3});
+           for(const p of peds)if(!p.dead&&Math.hypot(p.x-c.x,p.y-c.y)<36)killPed(p,!!c.wasP);
+           for(const o of cars)if(o!==c&&!o.dead&&Math.hypot(o.x-c.x,o.y-c.y)<36)o.hp-=25;
+           if(player.car===c){player.car=null;player.hp-=40}else if(Math.hypot(player.x-c.x,player.y-c.y)<36)player.hp-=30}
+          function lightGreen(dir){return (dir&1)==(Math.floor(gt/7)%2)&&gt%7<5.3}
 
-              override fun release() {
-                  super.release()
-                  try { program.delete() } catch (e: GlUtil.GlException) { throw VideoFrameProcessingException(e) }
-              }
+          /* ---------- cars ---------- */
+          function aiCar(c,dt){
+           const tx=Math.floor(c.x/T),ty=Math.floor(c.y/T),m=mod(tx,P),n=mod(ty,P),inter=m<4&&n<4;
+           const bx=Math.floor(tx/P)*PX,by=Math.floor(ty/P)*PX,chase=c.cop&&curStars>0;
+           if(inter){const key=bx+','+by;
+            if(c.inter!==key){const cx=bx+32,cy=by+32;
+             const past=c.dir==0?c.x>=cx:c.dir==1?c.y>=cy:c.dir==2?c.x<=cx:c.y<=cy;
+             if(past){c.inter=key;
+              if(chase){let best=-9e9;for(const d of[c.dir,(c.dir+1)&3,(c.dir+3)&3]){const v=Math.cos(d*Math.PI/2)*(player.x-c.x)+Math.sin(d*Math.PI/2)*(player.y-c.y)+rnd(-40,40);if(v>best){best=v;c.dir=d}}}
+              else{const r=Math.random();if(r<.28)c.dir=(c.dir+1)&3;else if(r<.52)c.dir=(c.dir+3)&3}}}
+           }else if((c.dir&1)?n>=4:m>=4){
+            const lane20=c.dir==1||c.dir==2,L=(lane20?20:44),tgt=c.sh>0?(lane20?18:-18):0;
+            c.off+=(tgt-c.off)*Math.min(1,3*dt);
+            if(c.dir&1)c.x+=(bx+L+c.off-c.x)*Math.min(1,4*dt);else c.y+=(by+L+c.off-c.y)*Math.min(1,4*dt)}
+           c.a+=clamp(adiff(c.a,c.dir*Math.PI/2),-3.5*dt,3.5*dt);
+           let obst=false,light=false;const fx=c.x+Math.cos(c.a)*28,fy=c.y+Math.sin(c.a)*28;
+           for(const o of cars)if(o!==c&&!(chase&&o===player.car)&&Math.hypot(o.x-fx,o.y-fy)<13){obst=true;break}
+           if(!chase&&!obst){for(const p of peds)if(!p.dead&&Math.hypot(p.x-fx,p.y-fy)<12){obst=true;break}
+            if(!obst&&!player.car&&Math.hypot(player.x-fx,player.y-fy)<12)obst=true}
+           if(!chase&&!inter){const ax=c.x+Math.cos(c.a)*24,ay=c.y+Math.sin(c.a)*24;
+            if(mod(Math.floor(ax/T),P)<4&&mod(Math.floor(ay/T),P)<4&&!lightGreen(c.dir))light=true}
+           if(obst){c.blk+=dt;if(c.blk>2.2&&c.sh<=0){c.sh=2.6;c.blk=0}}else c.blk=Math.max(0,c.blk-dt);
+           if(c.sh>0)c.sh-=dt;
+           const spd=chase?100+curStars*8:(c.cop?55:c.base),tgt=(obst||light)?0:spd;
+           if(c.v<tgt)c.v=Math.min(tgt,c.v+75*dt);else c.v=Math.max(tgt,c.v-((obst||light)?260:80)*dt);
+           if(chase&&curStars>=2&&state=='play'){c.shoot-=dt;const d=Math.hypot(player.x-c.x,player.y-c.y);
+            if(c.shoot<=0&&d<180){c.shoot=rnd(.8,1.4);const an=Math.atan2(player.y-c.y,player.x-c.x)+rnd(-.12,.12);
+             bullets.push({x:c.x,y:c.y,vx:Math.cos(an)*260,vy:Math.sin(an)*260,l:.9,o:'c'});beep(200,.06,'square',.03)}}}
+          function driveCar(c,dt){const i=c.inp||{mx:0,my:0,brake:false},thr=-i.my,st=i.mx;
+           if(thr>.1)c.v+=Math.min(1,thr)*(c.v<0?260:150)*dt;
+           else if(thr<-.1){if(c.v>8)c.v-=280*dt;else c.v+=Math.max(-1,thr)*90*dt}
+           else c.v-=Math.sign(c.v)*Math.min(Math.abs(c.v),45*dt);
+           if(i.brake)c.v-=Math.sign(c.v)*Math.min(Math.abs(c.v),360*dt);
+           c.v=clamp(c.v,-60,200);
+           c.a+=st*Math.min(1,Math.abs(c.v)/45)*(c.v<0?-1:1)*2.7*dt*(i.brake&&Math.abs(c.v)>60?1.6:1)}
+          function moveCar(c,dt){const nx=c.x+Math.cos(c.a)*c.v*dt,ny=c.y+Math.sin(c.a)*c.v*dt;
+           if(!blocked(nx,ny,8)){c.x=nx;c.y=ny}
+           else if(!blocked(nx,c.y,8)){c.x=nx;c.v*=.9}
+           else if(!blocked(c.x,ny,8)){c.y=ny;c.v*=.9}
+           else{if(Math.abs(c.v)>35){c.hp-=Math.abs(c.v)*.09;if(c.drv=='player')beep(80,.12,'sawtooth',.1)}c.v*=-.25}}
+          function updCars(dt){
+           for(const c of cars){
+            if(c.dead)continue;
+            if(c.drv=='ai')aiCar(c,dt);else if(c.drv=='player')driveCar(c,dt);else c.v-=Math.sign(c.v)*Math.min(Math.abs(c.v),120*dt);
+            moveCar(c,dt);
+            if(c.hp<40&&Math.random()<dt*8)parts.push({x:c.x,y:c.y,vx:rnd(-8,8),vy:rnd(-8,8),life:.7,col:c.hp<18?'#f93':'#666',s:3});
+            if(c.hp<=0&&!c.dead)explode(c)}
+           for(let i=0;i<cars.length;i++)for(let j=i+1;j<cars.length;j++){const a=cars[i],b=cars[j];if(a.dead||b.dead)continue;
+            let dx=b.x-a.x,dy=b.y-a.y;const d=Math.hypot(dx,dy);
+            if(d<15&&d>.01){dx/=d;dy/=d;const pu=(15-d)/2;
+             if(!blocked(a.x-dx*pu,a.y-dy*pu,8)){a.x-=dx*pu;a.y-=dy*pu}
+             if(!blocked(b.x+dx*pu,b.y+dy*pu,8)){b.x+=dx*pu;b.y+=dy*pu}
+             const r=Math.abs(a.v-b.v);
+             if(r>50){const dm=r*.06;a.hp-=dm;b.hp-=dm;if(a===player.car||b===player.car)beep(90,.15,'sawtooth',.1)}
+             const av=a.v;a.v=a.v*.4+b.v*.4;b.v=b.v*.4+av*.4}}
+           cars=cars.filter(c=>{if(c.dead)return false;if(c===player.car)return true;const d=Math.hypot(c.x-player.x,c.y-player.y);
+            if(c.drv===null)return d<1200;if(c.cop)return curStars>0?d<700:d<300;return d<560})}
 
-              companion object {
-                  const val VERT = """
-          attribute vec4 aFramePosition;
-          uniform mat4 uTransformationMatrix;
-          uniform mat4 uTexTransformationMatrix;
-          varying vec2 vTexSamplingCoord;
-          void main() {
-            gl_Position = uTransformationMatrix * aFramePosition;
-            vec4 t = uTexTransformationMatrix * vec4(aFramePosition.x * 0.5 + 0.5, aFramePosition.y * 0.5 + 0.5, 0.0, 1.0);
-            vTexSamplingCoord = t.xy;
-          }"""
-                  const val FRAG = """
-          precision mediump float;
-          uniform sampler2D uTexSampler;
-          uniform float uMode;
-          varying vec2 vTexSamplingCoord;
-          void main() {
-            vec4 c = texture2D(uTexSampler, vTexSamplingCoord);
-            float a;
-            if (uMode > 0.5) {
-              a = 1.0 - smoothstep(0.1, 0.35, c.g - max(c.r, c.b));
-            } else {
-              a = clamp(max(c.r, max(c.g, c.b)) * 1.5, 0.0, 1.0);
-            }
-            gl_FragColor = vec4(c.rgb, a);
-          }"""
-              }
-          }
-          EOF_FILE
-          mkdir -p $(dirname app/src/main/java/com/example/cutfx/MainActivity.kt)
-          cat > app/src/main/java/com/example/cutfx/MainActivity.kt <<'EOF_FILE'
-          package com.example.cutfx
+          /* ---------- peds ---------- */
+          function updPeds(dt){
+           for(const p of peds){
+            if(p.dead){p.t-=dt;continue}
+            for(const c of cars){if(Math.abs(c.v)>40&&Math.abs(c.x-p.x)<14&&Math.abs(c.y-p.y)<14&&Math.hypot(c.x-p.x,c.y-p.y)<11){killPed(p,c.drv=='player');break}
+             if(Math.abs(c.v)>70&&p.fl<=0&&Math.hypot(c.x-p.x,c.y-p.y)<45){p.fl=4;p.fa=Math.atan2(p.y-c.y,p.x-c.x)}}
+            if(p.dead)continue;
+            if(p.fl>0)p.fl-=dt;
+            p.t-=dt;if(p.t<=0){p.a+=rnd(-1.6,1.6);p.t=rnd(1,4)}
+            let sp=20;if(p.fl>0){sp=68;p.a=p.fa}
+            const nx=p.x+Math.cos(p.a)*sp*dt,ny=p.y+Math.sin(p.a)*sp*dt;
+            const ct=tile(Math.floor(p.x/T),Math.floor(p.y/T)),dtl=tile(Math.floor(nx/T),Math.floor(ny/T));
+            if(dtl==1||dtl==3||dtl==4||(ct==0&&dtl!=2&&dtl!=5)){p.x=nx;p.y=ny}
+            else{p.a+=Math.PI*(.6+Math.random()*.8);p.fa+=Math.random()<.5?1.7:-1.7;p.t=rnd(.5,2)}}
+           peds=peds.filter(p=>(!p.dead||p.t>0)&&Math.hypot(p.x-player.x,p.y-player.y)<480)}
 
-          import android.content.ContentValues
-          import android.media.MediaMetadataRetriever
-          import android.net.Uri
-          import android.os.Bundle
-          import android.provider.MediaStore
-          import androidx.activity.ComponentActivity
-          import androidx.activity.compose.rememberLauncherForActivityResult
-          import androidx.activity.compose.setContent
-          import androidx.activity.result.contract.ActivityResultContracts
-          import androidx.compose.foundation.horizontalScroll
-          import androidx.compose.foundation.layout.*
-          import androidx.compose.foundation.rememberScrollState
-          import androidx.compose.foundation.verticalScroll
-          import androidx.compose.material3.*
-          import androidx.compose.runtime.*
-          import androidx.compose.ui.Alignment
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.unit.dp
-          import androidx.compose.ui.viewinterop.AndroidView
-          import androidx.media3.common.MediaItem
-          import androidx.media3.common.util.UnstableApi
-          import androidx.media3.exoplayer.ExoPlayer
-          import androidx.media3.transformer.*
-          import androidx.media3.transformer.Composition
-          import androidx.media3.ui.PlayerView
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import java.io.File
+          /* ---------- bullets / particles ---------- */
+          function updBullets(dt){
+           for(const b of bullets){b.x+=b.vx*dt;b.y+=b.vy*dt;b.l-=dt;
+            if(b.l<=0||solidAt(b.x,b.y)){b.l=0;continue}
+            if(b.o=='p'){
+             for(const p of peds)if(!p.dead&&Math.hypot(p.x-b.x,p.y-b.y)<5){p.hp-=1;b.l=0;
+              parts.push({x:b.x,y:b.y,vx:rnd(-20,20),vy:rnd(-20,20),life:.3,col:'#a11',s:2});
+              if(p.hp<=0)killPed(p,true);else scare(p.x,p.y,60);break}
+             if(b.l>0)for(const c of cars)if(c!==player.car&&!c.dead&&Math.hypot(c.x-b.x,c.y-b.y)<9){c.hp-=7;b.l=0;
+              parts.push({x:b.x,y:b.y,vx:rnd(-30,30),vy:rnd(-30,30),life:.25,col:'#ff8',s:2});
+              if(c.look=='cop')heat=Math.min(5,heat+.15);break}
+            }else if(Math.hypot(player.x-b.x,player.y-b.y)<8){b.l=0;if(player.car)player.car.hp-=2.5;else{player.hp-=4;beep(160,.08,'sawtooth',.06)}}}
+           bullets=bullets.filter(b=>b.l>0);
+           for(const p of parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=dt}
+           parts=parts.filter(p=>p.life>0)}
 
-          data class Clip(val uri: Uri, val dur: Long, val s: Long, val e: Long)
-          data class Fx(val name: String, val cat: String, val path: String, val green: Boolean, val dur: Long)
-          data class Layer(val fx: Fx, val startMs: Long)
+          /* ---------- player ---------- */
+          function shoot(){let best=null,bd=150;
+           for(const o of peds.concat(cars.filter(c=>c.cop&&c.drv=='ai'))){if(o.dead)continue;const d=Math.hypot(o.x-player.x,o.y-player.y);
+            if(d<bd&&Math.abs(adiff(player.a,Math.atan2(o.y-player.y,o.x-player.x)))<.7){bd=d;best=o}}
+           const a=best?Math.atan2(best.y-player.y,best.x-player.x):player.a;
+           bullets.push({x:player.x+Math.cos(a)*6,y:player.y+Math.sin(a)*6,vx:Math.cos(a)*320,vy:Math.sin(a)*320,l:.55,o:'p'});
+           player.cool=.22;beep(300,.08,'square',.05,-200);scare(player.x,player.y,150)}
+          function enterCar(){let best=null,bd=26;for(const c of cars){if(c.dead)continue;const d=Math.hypot(c.x-player.x,c.y-player.y);if(d<bd){bd=d;best=c}}
+           if(!best)return;const c=best;
+           if(c.drv=='ai'){const p=mkPed(c.x+Math.cos(c.a+1.57)*16,c.y+Math.sin(c.a+1.57)*16);p.fl=6;p.fa=c.a+1.57;peds.push(p);
+            heat=Math.min(5,heat+(c.cop?1.2:.3));toast('CAR STOLEN')}
+           c.drv='player';c.cop=false;c.off=0;c.v*=.5;player.car=c;c.wasP=true}
+          function exitCar(){const c=player.car;
+           for(const o of[1.57,-1.57,3.14,0]){const x=c.x+Math.cos(c.a+o)*17,y=c.y+Math.sin(c.a+o)*17;
+            if(!blocked(x,y,3)){player.x=x;player.y=y;c.drv=null;c.inp=null;player.car=null;return}}}
+          function updPlayer(dt,inp){
+           if(player.cool>0)player.cool-=dt;if(hurtCD>0)hurtCD-=dt;
+           if(inp.act){if(player.car)exitCar();else enterCar()}
+           if(player.car){const c=player.car;c.inp=inp;player.x=c.x;player.y=c.y;player.a=c.a;
+            if(inp.fire&&player.cool<=0){player.cool=.4;beep(420,.18,'square',.04)}}
+           else{const l=Math.hypot(inp.mx,inp.my);
+            if(l>.15){const k=Math.min(1,l),vx=inp.mx/l*62*k,vy=inp.my/l*62*k;player.a=Math.atan2(inp.my,inp.mx);
+             const nx=player.x+vx*dt,ny=player.y+vy*dt;if(!blocked(nx,player.y,3))player.x=nx;if(!blocked(player.x,ny,3))player.y=ny}
+            if(inp.fire&&player.cool<=0)shoot();
+            if(hurtCD<=0)for(const c of cars)if(Math.abs(c.v)>45&&Math.hypot(c.x-player.x,c.y-player.y)<11){player.hp-=Math.abs(c.v)*.14;hurtCD=.5;beep(120,.15,'sawtooth',.1);break}}
+           for(let i=picks.length-1;i>=0;i--){const k=picks[i];
+            if(Math.hypot(k.x-player.x,k.y-player.y)<11){if(k.k=='$'){money+=k.v;beep(880,.06,'square',.04)}else{player.hp=Math.min(100,player.hp+k.v);beep(660,.1,'sine',.06)}picks.splice(i,1)}
+            else if((k.t-=dt)<=0||Math.hypot(k.x-player.x,k.y-player.y)>700)picks.splice(i,1)}
+           if(curStars>0){let b=false;for(const c of cars)if(c.cop&&c.drv=='ai'&&Math.hypot(c.x-player.x,c.y-player.y)<28&&(!player.car||Math.abs(player.car.v)<30))b=true;
+            bustT=b?bustT+dt:Math.max(0,bustT-dt);if(bustT>1)die('BUSTED')}else bustT=0;
+           if(player.hp<=0)die('WASTED')}
+          function die(msg){if(state!='play')return;state='dead';deadT=3;deadMsg=msg;if(player.car){player.car.drv=null;player.car=null}
+           money=Math.floor(money*(msg=='BUSTED'?.9:.85));heat=0;bustT=0;cars=cars.filter(c=>!(c.cop&&c.drv=='ai'));beep(100,.6,'sawtooth',.12,-60);save()}
+          function respawn(){player.x=Math.floor(player.x/PX)*PX+72;player.y=Math.floor(player.y/PX)*PX+72;player.hp=100;state='play';cam.x=player.x;cam.y=player.y}
+          function updJob(dt){if(!job)return;const d=Math.hypot(player.x-job.x,player.y-job.y);
+           if(job.st==0){if(d<30){const a=rnd(0,6.283),dd=rnd(900,1600);job.st=1;job.x=snapI(player.x+Math.cos(a)*dd);job.y=snapI(player.y+Math.sin(a)*dd);
+             const rd=Math.hypot(job.x-player.x,job.y-player.y);job.t=rd/55+30;job.rew=Math.round(rd/5);toast('Deliver to the blue marker');beep(520,.15,'square',.05)}}
+           else{job.t-=dt;if(d<30){money+=job.rew;toast('Delivered! +$'+job.rew);beep(660,.25,'square',.06);newJob()}else if(job.t<=0){toast('Time is up!');newJob()}}}
+          function updWorld(dt){
+           let near=false;for(const c of cars)if(c.cop&&c.drv=='ai'&&Math.hypot(c.x-player.x,c.y-player.y)<260){near=true;break}
+           if(!near&&heat>0)heat=Math.max(0,heat-dt*.035);
+           spawnT-=dt;
+           if(spawnT<=0){spawnT=1;let civ=0,cop=0;for(const c of cars){if(c.cop&&c.drv=='ai')cop++;else if(c.drv=='ai')civ++}
+            const want=Math.min(8,Math.round(curStars*1.6));
+            if(cop<want)spawnCar(250,420,true);if(civ<16)spawnCar(260,430,false);
+            let pc=0;for(const p of peds)if(!p.dead)pc++;if(pc<26)spawnPed(230,380)}}
 
-          val CATS = listOf("Лазеры", "Взрывы", "Огонь", "Другое")
+          /* ---------- update ---------- */
+          function update(dt){
+           gt+=dt;const inp=getInput();
+           curStars=Math.min(5,Math.ceil(heat-.001));
+           if(state=='play')updPlayer(dt,inp);else if(state=='dead'){deadT-=dt;if(deadT<=0)respawn()}
+           updCars(dt);updPeds(dt);updBullets(dt);
+           if(state!='title'){updJob(dt);updWorld(dt)}
+           let tx=player.x,ty=player.y;if(player.car){tx+=Math.cos(player.car.a)*player.car.v*.3;ty+=Math.sin(player.car.a)*player.car.v*.3}
+           const k=Math.min(1,5*dt);cam.x+=(tx-cam.x)*k;cam.y+=(ty-cam.y)*k;
+           if(toastT>0)toastT-=dt;
+           mmT-=dt;if(mmT<=0){mmT=.25;updMM()}
+           saveT-=dt;if(saveT<=0){saveT=5;save()}}
+          function start(){if(state!='title')return;state='play';beep(440,.1,'sine',.03)}
 
-          @UnstableApi
-          class MainActivity : ComponentActivity() {
-              private lateinit var exo: ExoPlayer
+          /* ---------- minimap ---------- */
+          const mm=document.createElement('canvas');mm.width=mm.height=56;const mc=mm.getContext('2d');
+          function updMM(){const bx=Math.floor(player.x/T),by=Math.floor(player.y/T);
+           for(let j=0;j<56;j++)for(let i=0;i<56;i++){mc.fillStyle=MMC[tile(bx+(i-28)*2,by+(j-28)*2)];mc.fillRect(i,j,1,1)}}
 
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  exo = ExoPlayer.Builder(this).build()
-                  setContent { MaterialTheme { Screen() } }
-              }
+          /* ---------- drawing ---------- */
+          function drawTile(tx,ty){
+           const t=tile(tx,ty),x=tx*T,y=ty*T,m=mod(tx,P),n=mod(ty,P),h=hash(tx,ty,1);
+           if(t==0){F('#3b3b44',x,y,T,T);if(h<.12)F('#34343c',x+((h*100)|0)%12,y+((h*1000)|0)%12,3,2);
+            const vert=m<4&&n>=4,hor=n<4&&m>=4;
+            if(vert){if(m==0)F('#777',x+1,y,1,T);if(m==3)F('#777',x+14,y,1,T);if(m==1)F('#cb3',x+15,y,1,T);if(m==2)F('#cb3',x,y,1,T);
+             if(n==4||n==13)for(let i=0;i<4;i++)F('#ddd',x+i*4+1,y+4,2,8)}
+            else if(hor){if(n==0)F('#777',x,y+1,T,1);if(n==3)F('#777',x,y+14,T,1);if(n==1)F('#cb3',x,y+15,T,1);if(n==2)F('#cb3',x,y,T,1);
+             if(m==4||m==13)for(let i=0;i<4;i++)F('#ddd',x+4,y+i*4+1,8,2)}}
+           else if(t==1){F('#9d9da5',x,y,T,T);F('#8e8e96',x,y,T,1);F('#8e8e96',x,y,1,T);if(h<.08)F('#85858d',x+5,y+5,3,3)}
+           else if(t==3||t==5){F('#3c7a3a',x,y,T,T);if(h<.3)F('#2f6a2f',x+((h*100)|0)%13,y+((h*997)|0)%13,2,2);if(h>.8)F('#5a9a4a',x+4,y+9,1,2);
+            if(t==5){F('rgba(0,0,0,.25)',x+3,y+3,12,12);F('#256b2a',x+2,y+2,12,12);F('#2f8a35',x+4,y+4,8,8);F('#46a84c',x+6,y+5,3,3)}}
+           else if(t==4){F('#6d6d70',x,y,T,T);if(m==5||m==12)F('#aaa',x+(m==5?0:15),y,1,T);if(h<.1)F('#5f5f62',x+4,y+4,5,3)}
+           else{const ci=(hash(Math.floor(tx/P),Math.floor(ty/P),9)*8)|0;
+            F(ROOF[ci],x,y,T,T);
+            const dn=tile(tx,ty+1)!=2,rt=tile(tx+1,ty)!=2;
+            if(dn){F(ROOFD[ci],x,y+T-4,T,4);F(h<.5?'#ffd76a':'#2a3a55',x+3,y+T-3,3,2);F(h<.3?'#ffd76a':'#2a3a55',x+10,y+T-3,3,2)}
+            if(rt)F(ROOFD[ci],x+T-2,y,2,T);
+            if(tile(tx,ty-1)!=2)F(ROOFL[ci],x,y,T,1);
+            if(tile(tx-1,ty)!=2)F(ROOFL[ci],x,y,1,T);
+            if(h<.1)F(ROOFD[ci],x+4,y+3,7,6);else if(h>.93){F('#222',x+3,y+3,10,8);F('#47a',x+4,y+4,8,6)}}}
+          function drawCar(c,cx,cy){
+           if(c.x<cx-24||c.x>cx+W+24||c.y<cy-24||c.y>cy+H+24)return;
+           ctx.save();ctx.translate(Math.round(c.x),Math.round(c.y));ctx.rotate(c.a);
+           F('rgba(0,0,0,.3)',-10,-4,24,12);
+           F(c.col,-12,-6,24,12);
+           if(c.look=='cop'){F('#234',-4,-6,8,12);F(((gt*6)|0)&1?'#f22':'#25f',-1,-4,3,8)}
+           F('rgba(0,0,0,.18)',-4,-5,7,10);F('#9cd',3,-5,4,10);F('#7ab',-9,-5,2,10);
+           F('#ffb',11,-5,2,3);F('#ffb',11,2,2,3);F('#a22',-12,-5,1,3);F('#a22',-12,2,1,3);
+           if(c.hp<100)F('rgba(0,0,0,'+((1-Math.max(0,c.hp)/100)*.5).toFixed(2)+')',-12,-6,24,12);
+           ctx.restore()}
+          function drawPed(p){const x=Math.round(p.x),y=Math.round(p.y);
+           if(p.dead){F('#7a1414',x-3,y-2,7,5);F(p.col,x-2,y-1,5,3);return}
+           F('rgba(0,0,0,.25)',x-2,y-1,5,5);F(p.col,x-2,y-2,5,5);F('#e8b88a',x-1,y-1,3,3);F('#222',Math.round(x+Math.cos(p.a)*3),Math.round(y+Math.sin(p.a)*3),1,1)}
+          function drawPlayer(){const x=Math.round(player.x),y=Math.round(player.y);
+           F('rgba(0,0,0,.3)',x-3,y-1,7,6);F('#ff8c00',x-3,y-3,7,7);F('#fff',x-3,y-3,7,1);F('#e8b88a',x-1,y-1,3,3);
+           F('#222',Math.round(x+Math.cos(player.a)*5),Math.round(y+Math.sin(player.a)*5),2,2)}
+          function txt(s,x,y,col,sz,al){ctx.font='bold '+(sz||8)+'px monospace';ctx.textAlign=al||'left';ctx.textBaseline='top';ctx.fillStyle='#000';ctx.fillText(s,x+1,y+1);ctx.fillStyle=col||'#fff';ctx.fillText(s,x,y)}
+          function arrow(tx,ty,col){const sx=tx-cam.x,sy=ty-cam.y;if(Math.abs(sx)<W/2-8&&Math.abs(sy)<H/2-8)return;
+           const an=Math.atan2(sy,sx),k=Math.min((W/2-12)/(Math.abs(Math.cos(an))||1e-6),(H/2-12)/(Math.abs(Math.sin(an))||1e-6));
+           ctx.save();ctx.translate(W/2+Math.cos(an)*k,H/2+Math.sin(an)*k);ctx.rotate(an);ctx.fillStyle=col;
+           ctx.beginPath();ctx.moveTo(6,0);ctx.lineTo(-4,-5);ctx.lineTo(-4,5);ctx.closePath();ctx.fill();ctx.restore()}
+          function circ(x,y,r,col,fill){ctx.beginPath();ctx.arc(x,y,r,0,6.2832);if(fill){ctx.fillStyle=col;ctx.fill()}else{ctx.strokeStyle=col;ctx.lineWidth=1;ctx.stroke()}}
 
-              override fun onDestroy() { exo.release(); super.onDestroy() }
+          function draw(){
+           const cx=Math.round(cam.x-W/2),cy=Math.round(cam.y-H/2);
+           F('#000',0,0,W,H);
+           ctx.save();ctx.translate(-cx,-cy);
+           const x0=Math.floor(cx/T),y0=Math.floor(cy/T),x1=x0+Math.ceil(W/T)+1,y1=y0+Math.ceil(H/T)+1;
+           for(let ty=y0;ty<=y1;ty++)for(let tx=x0;tx<=x1;tx++)drawTile(tx,ty);
+           const ph=Math.floor(gt/7)%2,g=gt%7<5.3,hc=(ph==0&&g)?'#3d3':'#d33',vc=(ph==1&&g)?'#3d3':'#d33';
+           for(let bx=Math.floor(x0/P);bx<=Math.floor(x1/P);bx++)for(let by=Math.floor(y0/P);by<=Math.floor(y1/P);by++){const ix=bx*PX,iy=by*PX;
+            F(vc,ix+10,iy+1,3,3);F(vc,ix+50,iy+60,3,3);F(hc,ix+1,iy+50,3,3);F(hc,ix+60,iy+10,3,3)}
+           if(job){const col=job.st==0?'#fd2':'#2cf',r=12+Math.sin(gt*5)*2;circ(job.x,job.y,r,col,false);circ(job.x,job.y,5,col,true)}
+           for(const k of picks){if(k.k=='$'){F('#ec3',Math.round(k.x)-3,Math.round(k.y)-3,7,7);F('#a82',Math.round(k.x)-1,Math.round(k.y)-2,3,5)}else{F('#fff',Math.round(k.x)-4,Math.round(k.y)-4,9,9);F('#e22',Math.round(k.x)-1,Math.round(k.y)-3,3,7);F('#e22',Math.round(k.x)-3,Math.round(k.y)-1,7,3)}}
+           for(const p of peds)if(p.dead)drawPed(p);
+           for(const c of cars)drawCar(c,cx,cy);
+           for(const p of peds)if(!p.dead)drawPed(p);
+           if(!player.car&&state!='dead')drawPlayer();
+           for(const b of bullets)F(b.o=='p'?'#ffd':'#f66',Math.round(b.x),Math.round(b.y),2,2);
+           for(const p of parts)F(p.col,Math.round(p.x),Math.round(p.y),p.s,p.s);
+           ctx.restore();
+           const night=.45*(.5-.5*Math.cos(gt*2*Math.PI/300));
+           if(night>.02)F('rgba(8,10,40,'+night.toFixed(3)+')',0,0,W,H);
+           if(night>.1){ctx.save();ctx.translate(-cx,-cy);
+            for(const c of cars){if(c.dead||c.x<cx-60||c.x>cx+W+60||c.y<cy-60||c.y>cy+H+60)continue;ctx.save();ctx.translate(Math.round(c.x),Math.round(c.y));ctx.rotate(c.a);F('rgba(255,240,150,.16)',12,-8,30,16);ctx.restore()}
+            ctx.restore()}
+           if(job)arrow(job.x,job.y,job.st==0?'#fd2':'#2cf');
+           hud();
+           if(state=='dead'){F('rgba(0,0,0,.45)',0,0,W,H);txt(deadMsg,W/2,H/2-12,'#e33',22,'center')}
+           if(state=='title'){F('rgba(0,0,0,.65)',0,0,W,H);txt('PIXEL CITY',W/2,22,'#fd2',26,'center');
+            txt('open world crime sandbox',W/2,52,'#ccc',8,'center');
+            txt('Stick / WASD: move & steer   FIRE / SPACE: shoot',W/2,76,'#fff',8,'center');
+            txt('E: enter / exit car   BRK / SHIFT: handbrake',W/2,88,'#fff',8,'center');
+            txt('Jobs: yellow marker, then blue marker. Careful with cops!',W/2,102,'#8cf',8,'center');
+            if(((gt*2)|0)&1)txt(touchDev?'TAP TO START':'PRESS ANY KEY',W/2,H-34,'#fd2',12,'center')}}
+          function hud(){
+           if(state=='title')return;
+           txt('$'+money,6,5,'#6f6',10);
+           F('#000',5,18,52,7);F('#411',6,19,50,5);F(player.car&&player.car.hp<player.hp?'#f90':'#e33',6,19,Math.max(0,player.hp)*.5,5);
+           if(player.car){F('#000',5,27,52,5);F('#321',6,28,50,3);F('#4af',6,28,clamp(player.car.hp,0,100)*.5,3)}
+           for(let i=0;i<5;i++)F(i<curStars?(((gt*4)|0)&1&&curStars>=3?'#fff':'#fd2'):'#444',6+i*8,36,6,6);
+           if(job){const s=job.st==0?'JOB: go to yellow marker':'DELIVER  $'+job.rew+'  '+Math.max(0,job.t|0)+'s';txt(s,6,H-12,job.st==0?'#fd2':'#2cf',8)}
+           if(toastT>0)txt(toastS,W/2,26,'#fff',10,'center');
+           const mx=W-62,my=5;F('#000',mx-1,my-1,58,58);ctx.drawImage(mm,mx,my);
+           const dot=(x,y,col)=>{const i=clamp(28+(x-player.x)/T/2,1,54),j=clamp(28+(y-player.y)/T/2,1,54);F(col,mx+Math.round(i)-1,my+Math.round(j)-1,3,3)};
+           if(job)dot(job.x,job.y,job.st==0?'#fd2':'#2cf');
+           for(const c of cars)if(c.cop&&c.drv=='ai'&&curStars>0)dot(c.x,c.y,((gt*4)|0)&1?'#f33':'#36f');
+           F('#fff',mx+27,my+27,3,3);
+           if(touchDev){
+            if(joy.id!==null){circ(joy.bx,joy.by,20,'rgba(255,255,255,.35)',false);circ(joy.bx+joy.x*20,joy.by+joy.y*20,8,'rgba(255,255,255,.35)',true)}
+            else circ(42,H-42,20,'rgba(255,255,255,.18)',false);
+            for(const b of btns){circ(b.x,b.y,b.r,b.id!==null?'rgba(255,255,255,.45)':'rgba(255,255,255,.2)',true);circ(b.x,b.y,b.r,'rgba(255,255,255,.5)',false);txt(b.l,b.x,b.y-4,'#fff',8,'center')}}}
 
-              private fun dur(src: Any): Long {
-                  val r = MediaMetadataRetriever()
-                  return try {
-                      if (src is Uri) r.setDataSource(this, src) else r.setDataSource(src as String)
-                      r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 1000L
-                  } finally { r.release() }
-              }
+          /* ---------- boot ---------- */
+          populate();
+          let last=performance.now();
+          function loop(now){const dt=Math.min(.05,Math.max(0,(now-last)/1000));last=now;try{update(dt);draw()}catch(e){console.error(e)}requestAnimationFrame(loop)}
+          requestAnimationFrame(loop);
+          </script></body></html>
+          EOF
+          cat > capacitor.config.json <<'EOF'
+          {"appId":"com.pixelcity.game","appName":"Pixel City","webDir":"www"}
+          EOF
+          npx cap add android
+          sed -i 's/<activity/<activity android:screenOrientation="sensorLandscape"/' android/app/src/main/AndroidManifest.xml
+          sed -i '/name="AppTheme.NoActionBar"/a\        <item name="android:windowFullscreen">true</item>' android/app/src/main/res/values/styles.xml
 
-              private fun loadFx(): List<Fx> {
-                  val a = JSONArray(getSharedPreferences("fx", 0).getString("l", "[]"))
-                  return (0 until a.length()).map {
-                      val o = a.getJSONObject(it)
-                      Fx(o.getString("n"), o.getString("c"), o.getString("p"), o.getBoolean("g"), o.getLong("d"))
-                  }
-              }
-
-              private fun saveFx(l: List<Fx>) {
-                  val a = JSONArray()
-                  l.forEach { a.put(JSONObject().put("n", it.name).put("c", it.cat).put("p", it.path).put("g", it.green).put("d", it.dur)) }
-                  getSharedPreferences("fx", 0).edit().putString("l", a.toString()).apply()
-              }
-
-              private fun importFx(u: Uri, cat: String, green: Boolean): Fx {
-                  val dir = File(filesDir, "fx").apply { mkdirs() }
-                  val f = File(dir, "${System.currentTimeMillis()}.mp4")
-                  contentResolver.openInputStream(u)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
-                  return Fx("Эффект ${f.nameWithoutExtension.takeLast(4)}", cat, f.absolutePath, green, dur(f.absolutePath))
-              }
-
-              private fun clipItem(c: Clip) = MediaItem.Builder().setUri(c.uri).setClippingConfiguration(
-                  MediaItem.ClippingConfiguration.Builder().setStartPositionMs(c.s).setEndPositionMs(c.e).build()
-              ).build()
-
-              private fun playhead(clips: List<Clip>): Long {
-                  var t = 0L
-                  for (i in 0 until minOf(exo.currentMediaItemIndex, clips.size)) t += clips[i].e - clips[i].s
-                  return t + exo.currentPosition
-              }
-
-              @Composable
-              fun Screen() {
-                  val clips = remember { mutableStateListOf<Clip>() }
-                  val lib = remember { mutableStateListOf<Fx>().apply { addAll(loadFx()) } }
-                  val layers = remember { mutableStateListOf<Layer>() }
-                  var tab by remember { mutableIntStateOf(0) }
-                  var cat by remember { mutableStateOf(CATS[0]) }
-                  var green by remember { mutableStateOf(false) }
-                  var status by remember { mutableStateOf("") }
-                  var busy by remember { mutableStateOf(false) }
-
-                  val addClips = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { l ->
-                      l.forEach { val d = dur(it); clips.add(Clip(it, d, 0, d)) }
-                  }
-                  val addFx = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
-                      if (u != null) { lib.add(importFx(u, cat, green)); saveFx(lib) }
-                  }
-                  LaunchedEffect(clips.toList()) { exo.setMediaItems(clips.map { clipItem(it) }); exo.prepare() }
-
-                  Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                      AndroidView(factory = { PlayerView(it).apply { player = exo } }, modifier = Modifier.fillMaxWidth().height(220.dp))
-                      TabRow(selectedTabIndex = tab) {
-                          listOf("Клипы", "Эффекты", "Экспорт").forEachIndexed { i, t ->
-                              Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
-                          }
-                      }
-                      Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                          when (tab) {
-                              0 -> {
-                                  Button(onClick = { addClips.launch("video/*") }) { Text("+ Добавить видео") }
-                                  clips.forEachIndexed { i, c ->
-                                      Text("Клип ${i + 1}: ${(c.e - c.s) / 1000.0} с")
-                                      RangeSlider(
-                                          value = c.s.toFloat()..c.e.toFloat(),
-                                          onValueChange = { clips[i] = c.copy(s = it.start.toLong(), e = it.endInclusive.toLong()) },
-                                          valueRange = 0f..c.dur.toFloat()
-                                      )
-                                      Row {
-                                          TextButton(onClick = { if (i > 0) { val x = clips.removeAt(i); clips.add(i - 1, x) } }) { Text("↑") }
-                                          TextButton(onClick = { if (i < clips.size - 1) { val x = clips.removeAt(i); clips.add(i + 1, x) } }) { Text("↓") }
-                                          TextButton(onClick = { clips.removeAt(i) }) { Text("✕ удалить") }
-                                      }
-                                  }
-                              }
-                              1 -> {
-                                  Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                      CATS.forEach { c -> FilterChip(selected = cat == c, onClick = { cat = c }, label = { Text(c) }) }
-                                  }
-                                  Row(verticalAlignment = Alignment.CenterVertically) {
-                                      Switch(checked = green, onCheckedChange = { green = it })
-                                      Spacer(Modifier.width(8.dp))
-                                      Text(if (green) "Фон нового эффекта: зелёный" else "Фон нового эффекта: чёрный")
-                                  }
-                                  Button(onClick = { addFx.launch("video/*") }) { Text("+ Импорт эффекта в «$cat»") }
-                                  lib.filter { it.cat == cat }.forEach { f ->
-                                      Row(verticalAlignment = Alignment.CenterVertically) {
-                                          Text(f.name, Modifier.weight(1f))
-                                          Button(onClick = { layers.add(Layer(f, playhead(clips))) }) { Text("В позицию плеера") }
-                                          TextButton(onClick = { lib.remove(f); saveFx(lib) }) { Text("✕") }
-                                      }
-                                  }
-                                  Text("Слои эффектов на таймлайне", style = MaterialTheme.typography.titleMedium)
-                                  layers.forEachIndexed { i, l ->
-                                      Row(verticalAlignment = Alignment.CenterVertically) {
-                                          Text("${l.fx.name} — с ${l.startMs / 1000.0} с", Modifier.weight(1f))
-                                          TextButton(onClick = { layers.removeAt(i) }) { Text("✕") }
-                                      }
-                                  }
-                              }
-                              else -> {
-                                  Button(enabled = clips.isNotEmpty() && !busy, onClick = {
-                                      busy = true; status = "Экспорт…"
-                                      export(clips.toList(), layers.toList()) { busy = false; status = it }
-                                  }) { Text("Экспорт в галерею") }
-                                  Text(status)
-                              }
-                          }
-                      }
-                  }
-              }
-
-              private fun export(clips: List<Clip>, layers: List<Layer>, done: (String) -> Unit) {
-                  val total = clips.sumOf { it.e - it.s }
-                  val base = clips.map { EditedMediaItem.Builder(clipItem(it)).build() }
-                  val seqs = mutableListOf(EditedMediaItemSequence(*base.toTypedArray()))
-                  for (l in layers) {
-                      val len = minOf(l.fx.dur, total - l.startMs)
-                      if (len <= 0) continue
-                      val mi = MediaItem.Builder().setUri(Uri.fromFile(File(l.fx.path))).setClippingConfiguration(
-                          MediaItem.ClippingConfiguration.Builder().setEndPositionMs(len).build()
-                      ).build()
-                      val item = EditedMediaItem.Builder(mi).setRemoveAudio(true)
-                          .setEffects(Effects(emptyList(), listOf(KeyEffect(if (l.fx.green) 1 else 0)))).build()
-                      val b = EditedMediaItemSequence.Builder()
-                      if (l.startMs > 0) b.addGap(l.startMs * 1000)
-                      seqs.add(b.addItem(item).build())
-                  }
-                  val out = File(cacheDir, "out_${System.currentTimeMillis()}.mp4")
-                  val t = Transformer.Builder(this).addListener(object : Transformer.Listener {
-                      override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                          saveToGallery(out); done("Готово: Movies/CutFx")
-                      }
-                      override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                          done("Ошибка: ${exportException.message}")
-                      }
-                  }).build()
-                  t.start(Composition.Builder(seqs).build(), out.absolutePath)
-              }
-
-              private fun saveToGallery(f: File) {
-                  val v = ContentValues().apply {
-                      put(MediaStore.Video.Media.DISPLAY_NAME, f.name)
-                      put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                      put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CutFx")
-                  }
-                  val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v) ?: return
-                  contentResolver.openOutputStream(uri)?.use { o -> f.inputStream().use { it.copyTo(o) } }
-                  f.delete()
-              }
-          }
-          EOF_FILE
-      - name: Build
+      - name: Build debug APK
+        working-directory: app/android
         run: |
-          set +e
-          gradle assembleDebug --no-daemon --console=plain > build.log 2>&1
-          code=$?
-          if [ $code -ne 0 ]; then
-            grep -E -A6 "^e: |What went wrong" build.log | head -40 > errors.txt
-            echo "::error title=Причина::$(sed ':a;N;$!ba;s/\n/%0A/g' errors.txt)"
-            cat errors.txt
-          fi
-          exit $code
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: build-log
-          path: build.log
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
       - uses: actions/upload-artifact@v4
         with:
-          name: CutFx-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: PixelCity-apk
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
