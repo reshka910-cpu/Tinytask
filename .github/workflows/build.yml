@@ -2,428 +2,381 @@ name: Build APK
 on:
   push:
   workflow_dispatch:
+
 jobs:
-  build:
+  apk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Generate Android project
-        run: |
-          cat > settings.gradle.kts << 'EOF_FILE'
-          pluginManagement {
-              repositories { google(); maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }; mavenCentral(); gradlePluginPortal() }
-          }
-          dependencyResolutionManagement {
-              repositories { google(); maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }; mavenCentral() }
-          }
-          rootProject.name = "RobloxWatch"
-          include(":app")
-          EOF_FILE
-          cat > build.gradle.kts << 'EOF_FILE'
-          plugins {
-              id("com.android.application") version "8.5.2" apply false
-              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
-          }
-          EOF_FILE
-          cat > gradle.properties << 'EOF_FILE'
-          org.gradle.jvmargs=-Xmx2g
-          android.useAndroidX=true
-          EOF_FILE
-          mkdir -p app
-          cat > app/build.gradle.kts << 'EOF_FILE'
-          plugins {
-              id("com.android.application")
-              id("org.jetbrains.kotlin.android")
-          }
-
-          android {
-              namespace = "com.example.robloxwatch"
-              compileSdk = 34
-              defaultConfig {
-                  applicationId = "com.example.robloxwatch"
-                  minSdk = 26
-                  targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
-              }
-              compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-              kotlinOptions { jvmTarget = "17" }
-          }
-          EOF_FILE
-          mkdir -p app/src/main
-          cat > app/src/main/AndroidManifest.xml << 'EOF_FILE'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-              <uses-permission android:name="android.permission.INTERNET" />
-              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-
-              <queries>
-                  <package android:name="com.roblox.client" />
-              </queries>
-
-              <application
-                  android:allowBackup="false"
-                  android:icon="@android:drawable/ic_dialog_info"
-                  android:label="Roblox Watch"
-                  android:theme="@android:style/Theme.DeviceDefault.Light">
-
-                  <activity android:name=".MainActivity" android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-
-                  <activity android:name=".LoginActivity" android:exported="false" />
-
-                  <service
-                      android:name=".WatchService"
-                      android:exported="false"
-                      android:foregroundServiceType="dataSync" />
-              </application>
-          </manifest>
-          EOF_FILE
-          mkdir -p app/src/main/java/com/example/robloxwatch
-          cat > app/src/main/java/com/example/robloxwatch/Roblox.kt << 'EOF_FILE'
-          package com.example.robloxwatch
-
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import java.net.HttpURLConnection
-          import java.net.URL
-
-          class RobloxException(val code: Int, msg: String) : Exception(msg)
-
-          object Roblox {
-              private fun post(url: String, body: JSONObject, cookie: String): String {
-                  val c = URL(url).openConnection() as HttpURLConnection
-                  c.requestMethod = "POST"
-                  c.connectTimeout = 15000
-                  c.readTimeout = 15000
-                  c.doOutput = true
-                  c.setRequestProperty("Content-Type", "application/json")
-                  c.setRequestProperty("Accept", "application/json")
-                  if (cookie.isNotBlank()) c.setRequestProperty("Cookie", ".ROBLOSECURITY=$cookie")
-                  c.outputStream.use { it.write(body.toString().toByteArray()) }
-                  val code = c.responseCode
-                  val text = (if (code in 200..299) c.inputStream else c.errorStream)
-                      ?.bufferedReader()?.use { it.readText() } ?: ""
-                  if (code !in 200..299) throw RobloxException(code, "HTTP $code")
-                  return text
-              }
-
-              fun resolveIds(names: List<String>): Map<String, Long> {
-                  val body = JSONObject().put("usernames", JSONArray(names)).put("excludeBannedUsers", false)
-                  val data = JSONObject(post("https://users.roblox.com/v1/usernames/users", body, "")).getJSONArray("data")
-                  val res = HashMap<String, Long>()
-                  for (i in 0 until data.length()) {
-                      val o = data.getJSONObject(i)
-                      res[o.getString("requestedUsername").lowercase()] = o.getLong("id")
-                  }
-                  return res
-              }
-
-              data class Presence(val userId: Long, val type: Int, val location: String)
-
-              fun presences(ids: List<Long>, cookie: String): List<Presence> {
-                  val body = JSONObject().put("userIds", JSONArray(ids))
-                  val arr = JSONObject(post("https://presence.roblox.com/v1/presence/users", body, cookie))
-                      .getJSONArray("userPresences")
-                  return (0 until arr.length()).map {
-                      val o = arr.getJSONObject(it)
-                      Presence(o.getLong("userId"), o.optInt("userPresenceType", 0), o.optString("lastLocation", ""))
-                  }
-              }
-          }
-          EOF_FILE
-          mkdir -p app/src/main/java/com/example/robloxwatch
-          cat > app/src/main/java/com/example/robloxwatch/WatchService.kt << 'EOF_FILE'
-          package com.example.robloxwatch
-
-          import android.app.*
-          import android.content.Context
-          import android.content.Intent
-          import android.net.ConnectivityManager
-          import android.net.NetworkCapabilities
-          import android.os.IBinder
-          import android.os.PowerManager
-
-          class WatchService : Service() {
-              @Volatile private var running = false
-              private var thread: Thread? = null
-              private val wasInGame = HashMap<Long, Boolean>()
-
-              override fun onBind(i: Intent?): IBinder? = null
-
-              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  val nm = getSystemService(NotificationManager::class.java)
-                  nm.createNotificationChannel(NotificationChannel("watch", "Работа слежения", NotificationManager.IMPORTANCE_LOW))
-                  nm.createNotificationChannel(NotificationChannel("alerts", "Друг зашёл в игру", NotificationManager.IMPORTANCE_HIGH))
-
-                  if (intent?.action == "STOP") {
-                      val p = getSharedPreferences("w", MODE_PRIVATE).edit()
-                      NAMES.forEach { p.putBoolean("on_$it", false) }
-                      p.apply()
-                      stopSelf()
-                      return START_NOT_STICKY
-                  }
-
-                  startForeground(1, statusNotification("Слежу за друзьями…"))
-                  if (!running) {
-                      running = true
-                      thread = Thread { loop() }.also { it.start() }
-                  }
-                  return START_STICKY
-              }
-
-              override fun onDestroy() {
-                  running = false
-                  thread?.interrupt()
-                  super.onDestroy()
-              }
-
-              private fun statusNotification(text: String): Notification {
-                  val stop = PendingIntent.getService(
-                      this, 0, Intent(this, WatchService::class.java).setAction("STOP"),
-                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                  )
-                  return Notification.Builder(this, "watch")
-                      .setSmallIcon(android.R.drawable.ic_dialog_info)
-                      .setContentTitle("Roblox Watch")
-                      .setContentText(text)
-                      .setOngoing(true)
-                      .addAction(Notification.Action.Builder(null, "Выключить всё", stop).build())
-                      .build()
-              }
-
-              private var lastStatus = ""
-              private fun setStatus(text: String) {
-                  if (text == lastStatus) return
-                  lastStatus = text
-                  getSystemService(NotificationManager::class.java).notify(1, statusNotification(text))
-              }
-
-              private fun hasNetwork(): Boolean {
-                  val cm = getSystemService(ConnectivityManager::class.java)
-                  val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-                  return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-              }
-
-              private fun loop() {
-                  val prefs = getSharedPreferences("w", Context.MODE_PRIVATE)
-                  val pm = getSystemService(PowerManager::class.java)
-                  val ids = HashMap<String, Long>()
-                  NAMES.forEach { n ->
-                      val v = prefs.getLong("id_$n", 0L)
-                      if (v != 0L) ids[n] = v
-                  }
-
-                  while (running) {
-                      var delay = if (pm.isInteractive) 15_000L else 40_000L
-                      try {
-                          if (NAMES.none { prefs.getBoolean("on_$it", false) }) { stopSelf(); return }
-
-                          if (!hasNetwork()) {
-                              setStatus("Нет сети, жду")
-                              delay = 60_000L
-                          } else {
-                              if (ids.size < NAMES.size) {
-                                  val r = Roblox.resolveIds(NAMES)
-                                  NAMES.forEach { n ->
-                                      r[n.lowercase()]?.let {
-                                          ids[n] = it
-                                          prefs.edit().putLong("id_$n", it).apply()
-                                      }
-                                  }
-                              }
-                              val cookie = prefs.getString("cookie", "") ?: ""
-                              val result = Roblox.presences(ids.values.toList(), cookie)
-                              for (p in result) {
-                                  val name = NAMES.firstOrNull { ids[it] == p.userId } ?: continue
-                                  val inGame = p.type == 2
-                                  val before = wasInGame[p.userId]
-                                  if (inGame && before == false && prefs.getBoolean("on_$name", false)) {
-                                      alert(name, p.location, NAMES.indexOf(name))
-                                  }
-                                  wasInGame[p.userId] = inGame
-                              }
-                              setStatus("Слежу за друзьями")
-                          }
-                      } catch (e: InterruptedException) {
-                          return
-                      } catch (e: RobloxException) {
-                          setStatus(if (e.code == 401) "Нужно войти в Roblox (401)" else "Ошибка ${e.code}")
-                          delay = 60_000L
-                      } catch (e: Exception) {
-                          setStatus("Нет связи с Roblox")
-                          delay = 60_000L
-                      }
-                      try { Thread.sleep(delay) } catch (e: InterruptedException) { return }
-                  }
-              }
-
-              private fun alert(name: String, place: String, idx: Int) {
-                  val launch = packageManager.getLaunchIntentForPackage("com.roblox.client")
-                      ?: Intent(this, MainActivity::class.java)
-                  val pi = PendingIntent.getActivity(this, idx, launch, PendingIntent.FLAG_IMMUTABLE)
-                  val text = if (place.isNotBlank()) "$name зашёл в игру: $place" else "$name зашёл в игру"
-                  val n = Notification.Builder(this, "alerts")
-                      .setSmallIcon(android.R.drawable.ic_dialog_info)
-                      .setContentTitle("Roblox")
-                      .setContentText(text)
-                      .setContentIntent(pi)
-                      .setAutoCancel(true)
-                      .build()
-                  getSystemService(NotificationManager::class.java).notify(100 + idx, n)
-              }
-
-              companion object {
-                  val NAMES = listOf("Dominikio96", "Sidkap6")
-              }
-          }
-          EOF_FILE
-          mkdir -p app/src/main/java/com/example/robloxwatch
-          cat > app/src/main/java/com/example/robloxwatch/LoginActivity.kt << 'EOF_FILE'
-          package com.example.robloxwatch
-
-          import android.app.Activity
-          import android.os.Bundle
-          import android.webkit.CookieManager
-          import android.webkit.WebView
-          import android.webkit.WebViewClient
-          import android.widget.Toast
-
-          class LoginActivity : Activity() {
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  val wv = WebView(this)
-                  wv.settings.javaScriptEnabled = true
-                  wv.settings.domStorageEnabled = true
-                  wv.webViewClient = object : WebViewClient() {
-                      override fun onPageFinished(view: WebView?, url: String?) {
-                          val c = CookieManager.getInstance().getCookie("https://www.roblox.com") ?: return
-                          val m = Regex("ROBLOSECURITY=([^;]+)").find(c) ?: return
-                          getSharedPreferences("w", MODE_PRIVATE).edit().putString("cookie", m.groupValues[1]).apply()
-                          Toast.makeText(this@LoginActivity, "Вход выполнен", Toast.LENGTH_SHORT).show()
-                          finish()
-                      }
-                  }
-                  setContentView(wv)
-                  wv.loadUrl("https://www.roblox.com/login")
-              }
-          }
-          EOF_FILE
-          mkdir -p app/src/main/java/com/example/robloxwatch
-          cat > app/src/main/java/com/example/robloxwatch/MainActivity.kt << 'EOF_FILE'
-          package com.example.robloxwatch
-
-          import android.Manifest
-          import android.app.Activity
-          import android.content.Intent
-          import android.os.Build
-          import android.os.Bundle
-          import android.webkit.CookieManager
-          import android.widget.*
-
-          class MainActivity : Activity() {
-
-              private val switches = ArrayList<Switch>()
-              private lateinit var status: TextView
-
-              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  if (Build.VERSION.SDK_INT >= 33) {
-                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-                  }
-                  val prefs = getSharedPreferences("w", MODE_PRIVATE)
-
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(dp(20), dp(40), dp(20), dp(20))
-                  }
-                  root.addView(TextView(this).apply {
-                      text = "Уведомлять, когда друг зашёл в игру"
-                      textSize = 20f
-                  })
-
-                  WatchService.NAMES.forEach { name ->
-                      val sw = Switch(this).apply {
-                          text = name
-                          textSize = 18f
-                          isChecked = prefs.getBoolean("on_$name", false)
-                          setPadding(0, dp(16), 0, dp(16))
-                          setOnCheckedChangeListener { _, on ->
-                              prefs.edit().putBoolean("on_$name", on).apply()
-                              sync()
-                          }
-                      }
-                      switches.add(sw)
-                      root.addView(sw)
-                  }
-
-                  status = TextView(this).apply { setPadding(0, dp(24), 0, dp(8)) }
-                  root.addView(status)
-                  root.addView(Button(this).apply {
-                      text = "Войти в Roblox"
-                      setOnClickListener { startActivity(Intent(this@MainActivity, LoginActivity::class.java)) }
-                  })
-                  root.addView(Button(this).apply {
-                      text = "Выйти из Roblox"
-                      setOnClickListener {
-                          prefs.edit().remove("cookie").apply()
-                          CookieManager.getInstance().removeAllCookies(null)
-                          refresh()
-                      }
-                  })
-                  setContentView(ScrollView(this).apply { addView(root) })
-              }
-
-              override fun onResume() {
-                  super.onResume()
-                  refresh()
-              }
-
-              private fun refresh() {
-                  val prefs = getSharedPreferences("w", MODE_PRIVATE)
-                  WatchService.NAMES.forEachIndexed { i, name ->
-                      switches.getOrNull(i)?.isChecked = prefs.getBoolean("on_$name", false)
-                  }
-                  val logged = !prefs.getString("cookie", "").isNullOrBlank()
-                  status.text = if (logged) "Roblox: вход выполнен" else "Roblox: нужно войти в аккаунт"
-              }
-
-              private fun sync() {
-                  val prefs = getSharedPreferences("w", MODE_PRIVATE)
-                  val any = WatchService.NAMES.any { prefs.getBoolean("on_$it", false) }
-                  val i = Intent(this, WatchService::class.java)
-                  if (any) startForegroundService(i) else stopService(i)
-              }
-          }
-          EOF_FILE
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.7
+          gradle-version: '8.9'
 
-      - name: Build APK
-        run: gradle assembleDebug --no-daemon || (sleep 30 && gradle assembleDebug --no-daemon)
+      - name: Create project
+        run: |
+          P=app/src/main
+          J=$P/java/com/example/motiondots
+          mkdir -p $J
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'MotionDots'
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.example.motiondots'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.example.motiondots'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > $P/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <application android:label="Точки в дорогу"
+                  android:icon="@android:drawable/ic_menu_compass"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".DotsService" android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="Motion sickness visual cues overlay"/>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > $J/MainActivity.java <<'EOF'
+          package com.example.motiondots;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              private LinearLayout root;
+              private SharedPreferences prefs;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  prefs = getSharedPreferences("dots", MODE_PRIVATE);
+                  root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  int pad = (int) (24 * getResources().getDisplayMetrics().density);
+                  root.setPadding(pad, pad * 2, pad, pad);
+
+                  text("Точки против укачивания", 24);
+                  text("Точки по краям экрана движутся вместе с машиной. "
+                          + "Не для водителя.", 16);
+                  slider("Размер точек", "size", 12, 6);
+                  slider("Чувствительность", "sens", 20, 8);
+                  button("Включить", this::start);
+                  button("Выключить", () -> stopService(new Intent(this, DotsService.class)));
+                  setContentView(root);
+                  root.setFitsSystemWindows(false);
+
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+                  }
+              }
+
+              private void start() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "Разрешите показ поверх других окон",
+                              Toast.LENGTH_LONG).show();
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              Uri.parse("package:" + getPackageName())));
+                      return;
+                  }
+                  startForegroundService(new Intent(this, DotsService.class));
+              }
+
+              private void text(String s, int sp) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(sp);
+                  t.setPadding(0, 0, 0, 32);
+                  root.addView(t);
+              }
+
+              private void button(String s, Runnable action) {
+                  Button b = new Button(this);
+                  b.setText(s);
+                  b.setOnClickListener(v -> action.run());
+                  root.addView(b);
+              }
+
+              private void slider(String title, String key, int max, int def) {
+                  text(title, 16);
+                  SeekBar bar = new SeekBar(this);
+                  bar.setMax(max);
+                  bar.setMin(2);
+                  bar.setProgress(prefs.getInt(key, def));
+                  bar.setPadding(32, 0, 32, 48);
+                  bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar s, int v, boolean user) {
+                          prefs.edit().putInt(key, v).apply();
+                      }
+                      public void onStartTrackingTouch(SeekBar s) {}
+                      public void onStopTrackingTouch(SeekBar s) {}
+                  });
+                  root.addView(bar);
+              }
+          }
+          EOF
+
+          cat > $J/DotsView.java <<'EOF'
+          package com.example.motiondots;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.view.View;
+
+          public class DotsView extends View {
+              private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final SharedPreferences prefs;
+              private final float dp;
+              private float ax, ay, shiftX, flowY;
+              private long last;
+
+              public DotsView(Context c) {
+                  super(c);
+                  prefs = c.getSharedPreferences("dots", Context.MODE_PRIVATE);
+                  dp = getResources().getDisplayMetrics().density;
+              }
+
+              // lateral: вправо, forward: вперёд по ходу машины (м/с²)
+              void move(float lateral, float forward, long time) {
+                  float dt = last == 0 ? 0 : Math.min((time - last) / 1e9f, 0.1f);
+                  last = time;
+                  float k = Math.min(dt * 6f, 1f);
+                  ax += (dead(lateral) - ax) * k;
+                  ay += (dead(forward) - ay) * k;
+
+                  float sens = prefs.getInt("sens", 8);
+                  float target = Math.max(-45f, Math.min(45f, -ax * sens * 3f)) * dp;
+                  shiftX += (target - shiftX) * k;
+                  flowY += ay * sens * 14f * dp * dt;
+                  invalidate();
+              }
+
+              private float dead(float v) {
+                  return Math.abs(v) < 0.15f ? 0 : v;
+              }
+
+              @Override
+              protected void onDraw(Canvas c) {
+                  float r = prefs.getInt("size", 6) * dp;
+                  float gap = 110 * dp;
+                  int rows = (int) Math.ceil(getHeight() / gap) + 1;
+                  float total = rows * gap;
+                  float[] columns = {60 * dp, getWidth() - 60 * dp};
+                  for (float x : columns) {
+                      for (int i = 0; i < rows; i++) {
+                          float y = ((i * gap + flowY) % total + total) % total - gap / 2;
+                          paint.setColor(0xFFFFFFFF);
+                          c.drawCircle(x + shiftX, y, r + 1.5f * dp, paint);
+                          paint.setColor(0xFF333333);
+                          c.drawCircle(x + shiftX, y, r, paint);
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat > $J/DotsService.java <<'EOF'
+          package com.example.motiondots;
+
+          import android.app.*;
+          import android.content.*;
+          import android.graphics.PixelFormat;
+          import android.hardware.*;
+          import android.hardware.display.DisplayManager;
+          import android.os.IBinder;
+          import android.provider.Settings;
+          import android.view.*;
+
+          public class DotsService extends Service implements SensorEventListener {
+              private WindowManager windows;
+              private SensorManager sensors;
+              private DotsView view;
+              private Sensor linear;
+              private final float[] g = {0, 0, 9.81f};
+
+              private final BroadcastReceiver screen = new BroadcastReceiver() {
+                  @Override
+                  public void onReceive(Context c, Intent i) {
+                      if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
+                          sensors.unregisterListener(DotsService.this);
+                      } else {
+                          listen();
+                      }
+                  }
+              };
+
+              @Override
+              public IBinder onBind(Intent i) { return null; }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int id) {
+                  if (intent != null && "stop".equals(intent.getAction())) {
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel(
+                          "dots", "Точки", NotificationManager.IMPORTANCE_LOW));
+                  PendingIntent stop = PendingIntent.getService(this, 0,
+                          new Intent(this, DotsService.class).setAction("stop"),
+                          PendingIntent.FLAG_IMMUTABLE);
+                  startForeground(1, new Notification.Builder(this, "dots")
+                          .setSmallIcon(android.R.drawable.ic_menu_compass)
+                          .setContentTitle("Точки включены")
+                          .setContentText("Нажмите, чтобы выключить")
+                          .setContentIntent(stop)
+                          .build());
+                  if (view == null) show();
+                  return START_NOT_STICKY;
+              }
+
+              private void show() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      stopSelf();
+                      return;
+                  }
+                  windows = getSystemService(WindowManager.class);
+                  sensors = getSystemService(SensorManager.class);
+                  view = new DotsView(this);
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                  | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                  | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                          PixelFormat.TRANSLUCENT);
+                  p.alpha = 0.75f; // выше 0.8 Android 12+ блокирует касания сквозь окно
+                  windows.addView(view, p);
+
+                  IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+                  f.addAction(Intent.ACTION_SCREEN_ON);
+                  registerReceiver(screen, f);
+                  listen();
+              }
+
+              private void listen() {
+                  sensors.unregisterListener(this);
+                  linear = sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
+                  Sensor gravity = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
+                  if (linear == null || gravity == null) {
+                      linear = null;
+                      gravity = null;
+                  }
+                  int rate = SensorManager.SENSOR_DELAY_GAME;
+                  if (linear != null) {
+                      sensors.registerListener(this, linear, rate);
+                      sensors.registerListener(this, gravity, rate);
+                  } else {
+                      sensors.registerListener(this,
+                              sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER), rate);
+                  }
+              }
+
+              @Override
+              public void onSensorChanged(SensorEvent e) {
+                  int type = e.sensor.getType();
+                  if (type == Sensor.TYPE_GRAVITY) {
+                      System.arraycopy(e.values, 0, g, 0, 3);
+                      return;
+                  }
+                  float[] a = e.values.clone();
+                  if (type == Sensor.TYPE_ACCELEROMETER) {
+                      for (int i = 0; i < 3; i++) {
+                          g[i] += (a[i] - g[i]) * 0.03f;
+                          a[i] -= g[i];
+                      }
+                  }
+                  int rotation = getSystemService(DisplayManager.class)
+                          .getDisplay(Display.DEFAULT_DISPLAY).getRotation();
+                  float[] acc = rotate(a, rotation);
+                  float[] up = rotate(g, rotation);
+                  normalize(up);
+                  // "вперёд": горизонтальная проекция направления (0, 1, -1)
+                  float dot = up[1] - up[2];
+                  float[] fw = {-dot * up[0], 1 - dot * up[1], -1 - dot * up[2]};
+                  normalize(fw);
+                  float[] right = {
+                          fw[1] * up[2] - fw[2] * up[1],
+                          fw[2] * up[0] - fw[0] * up[2],
+                          fw[0] * up[1] - fw[1] * up[0]};
+                  view.move(scalar(acc, right), scalar(acc, fw), e.timestamp);
+              }
+
+              private static float[] rotate(float[] v, int r) {
+                  if (r == Surface.ROTATION_90) return new float[]{-v[1], v[0], v[2]};
+                  if (r == Surface.ROTATION_180) return new float[]{-v[0], -v[1], v[2]};
+                  if (r == Surface.ROTATION_270) return new float[]{v[1], -v[0], v[2]};
+                  return new float[]{v[0], v[1], v[2]};
+              }
+
+              private static float scalar(float[] a, float[] b) {
+                  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+              }
+
+              private static void normalize(float[] v) {
+                  float n = (float) Math.sqrt(scalar(v, v));
+                  if (n > 0.0001f) for (int i = 0; i < 3; i++) v[i] /= n;
+              }
+
+              @Override
+              public void onAccuracyChanged(Sensor s, int accuracy) {}
+
+              @Override
+              public void onDestroy() {
+                  if (view != null) {
+                      sensors.unregisterListener(this);
+                      unregisterReceiver(screen);
+                      windows.removeView(view);
+                      view = null;
+                  }
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Build
+        run: gradle assembleDebug --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
-          name: RobloxWatch-apk
+          name: MotionDots-apk
           path: app/build/outputs/apk/debug/app-debug.apk
