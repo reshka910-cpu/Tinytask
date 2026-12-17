@@ -28,12 +28,16 @@ jobs:
               namespace 'my.ai'
               compileSdk 34
               compileOptions { encoding 'UTF-8' }
-              defaultConfig { applicationId 'my.ai'; minSdk 29; targetSdk 34; versionCode 2; versionName '2.0' }
+              defaultConfig { applicationId 'my.ai'; minSdk 29; targetSdk 34; versionCode 4; versionName '4.0' }
               buildTypes { debug { debuggable false } }
           }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.WAKE_LOCK"/>
             <application android:label="Мой ИИ" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".Main" android:exported="true">
                 <intent-filter>
@@ -41,6 +45,7 @@ jobs:
                   <category android:name="android.intent.category.LAUNCHER"/>
                 </intent-filter>
               </activity>
+              <service android:name=".Train" android:foregroundServiceType="dataSync" android:exported="false"/>
             </application>
           </manifest>
           EOF
@@ -153,6 +158,60 @@ jobs:
               }
           }
           EOF
+          cat > app/src/main/java/my/ai/Train.java <<'EOF'
+          package my.ai;
+          import android.app.*;
+          import android.content.Intent;
+          import android.os.*;
+          import java.io.*;
+
+          public class Train extends Service {
+              Thread worker;
+              public IBinder onBind(Intent i) { return null; }
+
+              public int onStartCommand(Intent i, int flags, int id) {
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel("t", "Обучение", NotificationManager.IMPORTANCE_LOW));
+                  startForeground(1, note("Учусь..."));
+                  if (i != null && "stop".equals(i.getAction())) Main.training = false;
+                  if (worker != null && worker.isAlive()) return START_NOT_STICKY;
+                  Main.load(this);
+                  worker = new Thread(() -> {
+                      PowerManager.WakeLock lock = getSystemService(PowerManager.class)
+                          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ai:train");
+                      lock.acquire();
+                      while (Main.training) {
+                          synchronized (Main.data) {
+                              if (!Main.training || Main.data.isEmpty()) break;
+                              Main.loss = Main.net.train(Main.data);
+                              if (Main.net.steps % 100 == 0) nm.notify(1, note("Шагов: " + Main.net.steps));
+                              if (Main.net.steps % 500 == 0) keep();
+                          }
+                          SystemClock.sleep(1);
+                      }
+                      synchronized (Main.data) { if (Main.net.steps > 0) keep(); }
+                      Main.training = false;
+                      lock.release();
+                      stopForeground(true);
+                      stopSelf();
+                  });
+                  worker.start();
+                  return START_NOT_STICKY;
+              }
+
+              Notification note(String s) {
+                  PendingIntent stop = PendingIntent.getService(this, 0,
+                      new Intent(this, Train.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
+                  return new Notification.Builder(this, "t")
+                      .setSmallIcon(android.R.drawable.ic_popup_sync)
+                      .setContentTitle("ИИ учится").setContentText(s)
+                      .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE))
+                      .addAction(new Notification.Action.Builder(null, "Стоп", stop).build())
+                      .setOnlyAlertOnce(true).build();
+              }
+              void keep() { try { Main.net.save(new File(getFilesDir(), "net")); } catch (IOException e) { } }
+          }
+          EOF
           cat > app/src/main/java/my/ai/Main.java <<'EOF'
           package my.ai;
           import android.app.Activity;
@@ -166,9 +225,16 @@ jobs:
           import java.util.*;
 
           public class Main extends Activity {
-              Net net = new Net();
-              final ArrayList<float[]> data = new ArrayList<>();
-              volatile boolean training;
+              static Net net = new Net();
+              static final ArrayList<float[]> data = new ArrayList<>();
+              static volatile boolean training;
+              static volatile float loss;
+              static boolean loaded;
+              final android.os.Handler ui = new android.os.Handler();
+              final Runnable tick = new Runnable() { public void run() {
+                  if (training) status("Учусь, ошибка " + String.format("%.4f", loss));
+                  ui.postDelayed(this, 1000);
+              } };
               ImageView view; TextView info; Button learn; Bitmap last;
 
               public void onCreate(Bundle b) {
@@ -186,6 +252,11 @@ jobs:
                       i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                       startActivityForResult(i, 1);
                   });
+              button(box, "1б. Добавить ZIP-архив", () -> {
+                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*");
+                  i.addCategory(Intent.CATEGORY_OPENABLE);
+                  startActivityForResult(i, 3);
+              });
                   learn = button(box, "2. Учить / Стоп", this::toggle);
                   button(box, "3. Создать фото", () -> new Thread(() -> {
                       float[] x;
@@ -201,13 +272,8 @@ jobs:
                           view.setImageDrawable(null); status("ИИ пустой");
                       }).setNegativeButton("Нет", null).show());
                   setContentView(box);
-                  try {
-                      if (file("net").exists()) net.load(file("net"));
-                      if (file("data").exists())
-                          try (ObjectInputStream in = new ObjectInputStream(new FileInputStream(file("data")))) {
-                              for (float[] f : (float[][]) in.readObject()) data.add(f);
-                          }
-                  } catch (Exception e) { toast("Не удалось загрузить память"); }
+                  load(this);
+                  if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
                   status("Готов");
               }
 
@@ -226,59 +292,82 @@ jobs:
                   ClipData c = d.getClipData();
                   if (c != null) for (int i = 0; i < c.getItemCount(); i++) list.add(c.getItemAt(i).getUri());
                   else list.add(d.getData());
+                  status("Загружаю...");
                   new Thread(() -> {
-                      synchronized (data) {
-                          for (Uri u : list) try {
-                              Bitmap b = ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), u), (dec, inf, src) -> {
-                                  dec.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-                                  dec.setTargetSampleSize(Math.max(1, Math.min(inf.getSize().getWidth(), inf.getSize().getHeight()) / 128));
-                              });
-                              int s = Math.min(b.getWidth(), b.getHeight());
-                              Bitmap q = Bitmap.createBitmap(b, (b.getWidth() - s) / 2, (b.getHeight() - s) / 2, s, s);
-                              q = Bitmap.createScaledBitmap(q, 32, 32, true);
-                              int[] p = new int[1024];
-                              q.getPixels(p, 0, 32, 0, 0, 32, 32);
-                              float[] f = new float[3072];
-                              for (int i = 0; i < 1024; i++) {
-                                  f[i] = Color.red(p[i]) / 127.5f - 1;
-                                  f[1024 + i] = Color.green(p[i]) / 127.5f - 1;
-                                  f[2048 + i] = Color.blue(p[i]) / 127.5f - 1;
-                              }
-                              data.add(f);
+                      int before = data.size();
+                      for (Uri u : list)
+                          try {
+                              if (req == 3) zip(u);
+                              else add(ImageDecoder.createSource(getContentResolver(), u));
                           } catch (Exception e) { }
-                          try (ObjectOutputStream o = new ObjectOutputStream(new FileOutputStream(file("data")))) {
+                      synchronized (data) {
+                          try (ObjectOutputStream o = new ObjectOutputStream(new BufferedOutputStream(new FileOutputStream(file("data"))))) {
                               o.writeObject(data.toArray(new float[0][]));
                           } catch (IOException e) { }
                       }
-                      runOnUiThread(() -> status("Фото добавлены"));
+                      int added = data.size() - before;
+                      runOnUiThread(() -> status("Добавлено: " + added));
                   }).start();
               }
 
+              void zip(Uri u) throws IOException {
+                  try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(
+                          getContentResolver().openInputStream(u), java.nio.charset.StandardCharsets.ISO_8859_1)) {
+                      java.util.zip.ZipEntry e;
+                      byte[] buf = new byte[65536];
+                      while ((e = z.getNextEntry()) != null && data.size() < 2000) {
+                          if (!e.getName().toLowerCase().matches(".*\\.(jpg|jpeg|png|webp)")) continue;
+                          ByteArrayOutputStream o = new ByteArrayOutputStream();
+                          int n;
+                          while ((n = z.read(buf)) > 0 && o.size() < 30000000) o.write(buf, 0, n);
+                          try { add(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(o.toByteArray()))); }
+                          catch (Exception bad) { }
+                      }
+                  }
+              }
+
+              void add(ImageDecoder.Source source) throws IOException {
+                  if (data.size() >= 2000) return;
+                  Bitmap b = ImageDecoder.decodeBitmap(source, (dec, inf, src) -> {
+                      dec.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                      dec.setTargetSampleSize(Math.max(1, Math.min(inf.getSize().getWidth(), inf.getSize().getHeight()) / 128));
+                  });
+                  int s = Math.min(b.getWidth(), b.getHeight());
+                  Bitmap q = Bitmap.createBitmap(b, (b.getWidth() - s) / 2, (b.getHeight() - s) / 2, s, s);
+                  q = Bitmap.createScaledBitmap(q, 32, 32, true);
+                  int[] p = new int[1024];
+                  q.getPixels(p, 0, 32, 0, 0, 32, 32);
+                  float[] f = new float[3072];
+                  for (int i = 0; i < 1024; i++) {
+                      f[i] = Color.red(p[i]) / 127.5f - 1;
+                      f[1024 + i] = Color.green(p[i]) / 127.5f - 1;
+                      f[2048 + i] = Color.blue(p[i]) / 127.5f - 1;
+                  }
+        
+                  synchronized (data) { data.add(f); }
+              }
+
               void toggle() {
-                  if (training) { training = false; return; }
+                  if (training) { training = false; status("Остановлено"); return; }
                   if (data.isEmpty()) { toast("Сначала добавьте фото"); return; }
                   training = true;
-                  learn.setKeepScreenOn(true);
-                  learn.setEnabled(true);
-                  new Thread(() -> {
-                      while (training) {
-                          synchronized (data) {
-                              if (!training || data.isEmpty()) break;
-                              float loss = net.train(data);
-                              int n = net.steps;
-                              if (n % 20 == 0) runOnUiThread(() -> status("Учусь, ошибка " + String.format("%.4f", loss)));
-                              if (n % 500 == 0) keep();
-                          }
-                          Thread.yield();
-                          try { Thread.sleep(1); } catch (InterruptedException e) { }
-                      }
-                      synchronized (data) { if (net.steps > 0) keep(); }
-                      training = false;
-                      runOnUiThread(() -> { learn.setKeepScreenOn(false); status("Остановлено"); });
-                  }).start();
+                  startForegroundService(new Intent(this, Train.class));
+                  status("Учусь в фоне");
               }
-              void keep() { try { net.save(file("net")); } catch (IOException e) { } }
-              protected void onStop() { super.onStop(); training = false; }
+              static synchronized void load(Context c) {
+                  if (loaded) return;
+                  loaded = true;
+                  try {
+                      File n = new File(c.getFilesDir(), "net"), d = new File(c.getFilesDir(), "data");
+                      if (n.exists()) net.load(n);
+                      if (d.exists())
+                          try (ObjectInputStream in = new ObjectInputStream(new FileInputStream(d))) {
+                              for (float[] f : (float[][]) in.readObject()) data.add(f);
+                          }
+                  } catch (Exception e) { Toast.makeText(c, "Не удалось загрузить память", Toast.LENGTH_LONG).show(); }
+              }
+              protected void onStart() { super.onStart(); ui.post(tick); }
+              protected void onStop() { super.onStop(); ui.removeCallbacks(tick); }
 
               void show(float[] x) {
                   int[] c = new int[1024];
