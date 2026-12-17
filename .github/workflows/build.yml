@@ -2,121 +2,16 @@ name: build
 on:
   push:
   workflow_dispatch:
-    inputs:
-      minutes:
-        description: "Минут обучения (10 для пробы, до 300 для качества)"
-        default: "300"
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.11" }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.7" }
-      - run: pip install torch==2.4.1 torchvision==0.19.1 onnx==1.16.2 numpy==1.26.4 scipy pillow
-
-      - name: Train
-        env:
-          MINUTES: ${{ inputs.minutes }}
-        run: |
-          cat > train.py <<'EOF'
-          import os, glob, time, math, copy, random
-          import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
-          from PIL import Image, ImageOps
-          from torchvision.datasets import Flowers102
-
-          # Свои фото в папке photos/ (от 200 штук), иначе набор цветов
-          files = [f for f in glob.glob('photos/**/*', recursive=True)
-                   if f.lower().endswith(('.jpg', '.jpeg', '.png'))]
-          if len(files) < 200:
-              files = []
-              for s in ('train', 'val', 'test'):
-                  files += [str(p) for p in Flowers102('data', split=s, download=True)._image_files]
-          def load(f):
-              im = ImageOps.exif_transpose(Image.open(f)).convert('RGB')
-              return np.array(ImageOps.fit(im, (64, 64), Image.LANCZOS))
-          data = torch.from_numpy(np.stack([load(f) for f in files])).permute(0, 3, 1, 2)
-          print('images:', len(data))
-
-          class Block(nn.Module):
-              def __init__(s, i, o):
-                  super().__init__()
-                  s.n1 = nn.GroupNorm(8, i); s.c1 = nn.Conv2d(i, o, 3, 1, 1)
-                  s.n2 = nn.GroupNorm(8, o); s.c2 = nn.Conv2d(o, o, 3, 1, 1)
-                  s.t = nn.Linear(128, o)
-                  s.skip = nn.Conv2d(i, o, 1) if i != o else nn.Identity()
-                  nn.init.zeros_(s.c2.weight); nn.init.zeros_(s.c2.bias)
-              def forward(s, x, e):
-                  h = s.c1(F.silu(s.n1(x))) + s.t(e)[:, :, None, None]
-                  return s.skip(x) + s.c2(F.silu(s.n2(h)))
-
-          class Net(nn.Module):
-              def __init__(s, c=48):
-                  super().__init__()
-                  s.emb = nn.Sequential(nn.Linear(64, 128), nn.SiLU(), nn.Linear(128, 128), nn.SiLU())
-                  s.inp = nn.Conv2d(3, c, 3, 1, 1)
-                  s.d1 = Block(c, c); s.d2 = Block(c, c*2); s.d3 = Block(c*2, c*3)
-                  s.mid = Block(c*3, c*3)
-                  s.u3 = Block(c*6, c*2); s.u2 = Block(c*4, c); s.u1 = Block(c*2, c)
-                  s.out = nn.Conv2d(c, 3, 3, 1, 1)
-              def forward(s, x, t):
-                  a = t[:, None] * torch.exp(torch.arange(32) * (-math.log(10000) / 31)) * 1000
-                  e = s.emb(torch.cat([a.sin(), a.cos()], 1))
-                  h1 = s.d1(s.inp(x), e)
-                  h2 = s.d2(F.avg_pool2d(h1, 2), e)
-                  h3 = s.d3(F.avg_pool2d(h2, 2), e)
-                  m = s.mid(h3, e)
-                  y = s.u3(torch.cat([m, h3], 1), e)
-                  y = s.u2(torch.cat([F.interpolate(y, scale_factor=2), h2], 1), e)
-                  y = s.u1(torch.cat([F.interpolate(y, scale_factor=2), h1], 1), e)
-                  return s.out(F.silu(y))
-
-          torch.set_num_threads(os.cpu_count())
-          net = Net(); ema = copy.deepcopy(net).eval()
-          opt = torch.optim.AdamW(net.parameters(), 3e-4)
-          total = float(os.environ.get('MINUTES') or 300) * 60
-          start, step = time.time(), 0
-          # "Растущее" обучение: сначала формы на 32px, потом детали на 64px
-          while (p := (time.time() - start) / total) < 1:
-              size, bs = (32, 64) if p < 0.35 else (64, 32)
-              x = data[torch.randint(len(data), (bs,))].float() / 127.5 - 1
-              if random.random() < 0.5: x = x.flip(3)
-              if size == 32: x = F.avg_pool2d(x, 2)
-              noise = torch.randn_like(x)
-              t = torch.sigmoid(torch.randn(bs))
-              k = t[:, None, None, None]
-              loss = F.mse_loss(net((1 - k) * noise + k * x, t), x - noise)
-              opt.zero_grad(); loss.backward()
-              torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
-              opt.step(); step += 1
-              d = min(0.999, step / (step + 10))
-              with torch.no_grad():
-                  for a, b in zip(ema.parameters(), net.parameters()):
-                      a.lerp_(b, 1 - d)
-              if step % 200 == 0: print(step, size, round(loss.item(), 4), flush=True)
-
-          with torch.no_grad():
-              x = torch.randn(16, 3, 64, 64)
-              for i in range(30):
-                  x += ema(x, torch.full((16,), i / 30)) / 30
-          g = ((x.clamp(-1, 1) + 1) * 127.5).byte().permute(0, 2, 3, 1).numpy()
-          Image.fromarray(np.concatenate([np.concatenate(list(g[i:i+4]), 1) for i in range(0, 16, 4)])).save('samples.png')
-          os.makedirs('app/src/main/assets', exist_ok=True)
-          torch.onnx.export(ema, (torch.randn(1, 3, 64, 64), torch.zeros(1)),
-              'app/src/main/assets/model.onnx', input_names=['x', 't'], output_names=['v'], opset_version=17)
-          EOF
-          python train.py
-
-      - uses: actions/upload-artifact@v4
-        with: { name: samples, path: samples.png }
-
-      - name: Android project
+      - name: Project
         run: |
           mkdir -p app/src/main/java/my/ai
           cat > settings.gradle <<'EOF'
@@ -132,9 +27,10 @@ jobs:
           android {
               namespace 'my.ai'
               compileSdk 34
-              defaultConfig { applicationId 'my.ai'; minSdk 29; targetSdk 34; versionCode 1; versionName '1.0' }
+              compileOptions { encoding 'UTF-8' }
+              defaultConfig { applicationId 'my.ai'; minSdk 29; targetSdk 34; versionCode 2; versionName '2.0' }
+              buildTypes { debug { debuggable false } }
           }
-          dependencies { implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.19.2' }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -148,81 +44,249 @@ jobs:
             </application>
           </manifest>
           EOF
+          cat > app/src/main/java/my/ai/Net.java <<'EOF'
+          package my.ai;
+          import java.io.*;
+          import java.util.*;
+
+          public class Net {
+              static final int D = 3072, H = 256;
+              final int[] in = {D + 16, H, H}, out = {H, H, D};
+              float[][] w = new float[6][], g = new float[6][], m = new float[6][], v = new float[6][];
+              int steps = 0;
+              final Random r = new Random();
+
+              Net() {
+                  for (int l = 0; l < 3; l++) {
+                      w[2*l] = new float[in[l] * out[l]];
+                      w[2*l+1] = new float[out[l]];
+                      float s = (float) (1 / Math.sqrt(in[l])) * (l == 2 ? 0.1f : 1f);
+                      for (int i = 0; i < w[2*l].length; i++) w[2*l][i] = (float) r.nextGaussian() * s;
+                  }
+                  for (int i = 0; i < 6; i++) {
+                      g[i] = new float[w[i].length]; m[i] = new float[w[i].length]; v[i] = new float[w[i].length];
+                  }
+              }
+
+              float[][] forward(float[] x, float t) {
+                  float[][] a = {new float[D + 16], new float[H], new float[H], new float[D]};
+                  System.arraycopy(x, 0, a[0], 0, D);
+                  for (int k = 0; k < 8; k++) {
+                      double q = t * Math.PI * (1 << k) / 2;
+                      a[0][D + 2*k] = (float) Math.sin(q);
+                      a[0][D + 2*k + 1] = (float) Math.cos(q);
+                  }
+                  for (int l = 0; l < 3; l++)
+                      for (int o = 0; o < out[l]; o++) {
+                          float s = w[2*l+1][o];
+                          for (int i = 0, p = o * in[l]; i < in[l]; i++, p++) s += w[2*l][p] * a[l][i];
+                          a[l+1][o] = l < 2 && s < 0 ? 0.1f * s : s;
+                      }
+                  return a;
+              }
+
+              // Один шаг обучения: из зашумленной картинки восстановить чистую
+              float train(List<float[]> data) {
+                  int bs = 8; float loss = 0;
+                  for (float[] gr : g) Arrays.fill(gr, 0);
+                  for (int b = 0; b < bs; b++) {
+                      float[] img = data.get(r.nextInt(data.size()));
+                      float t = r.nextFloat();
+                      float[] x = new float[D];
+                      for (int i = 0; i < D; i++) x[i] = (1 - t) * (float) r.nextGaussian() + t * img[i];
+                      float[][] a = forward(x, t);
+                      float[] d = new float[D];
+                      for (int i = 0; i < D; i++) {
+                          float e = a[3][i] - img[i];
+                          loss += e * e / (D * bs);
+                          d[i] = e / (32 * bs);
+                      }
+                      for (int l = 2; l >= 0; l--) {
+                          float[] prev = new float[in[l]];
+                          for (int o = 0; o < out[l]; o++) {
+                              float e = d[o];
+                              if (l < 2 && a[l+1][o] < 0) e *= 0.1f;
+                              g[2*l+1][o] += e;
+                              for (int i = 0, p = o * in[l]; i < in[l]; i++, p++) {
+                                  g[2*l][p] += e * a[l][i];
+                                  prev[i] += e * w[2*l][p];
+                              }
+                          }
+                          d = prev;
+                      }
+                  }
+                  steps++;
+                  float c1 = (float) (1 - Math.pow(0.9, steps)), c2 = (float) (1 - Math.pow(0.999, steps));
+                  for (int k = 0; k < 6; k++)
+                      for (int i = 0; i < w[k].length; i++) {
+                          m[k][i] = 0.9f * m[k][i] + 0.1f * g[k][i];
+                          v[k][i] = 0.999f * v[k][i] + 0.001f * g[k][i] * g[k][i];
+                          w[k][i] -= 0.0003f * (m[k][i] / c1) / ((float) Math.sqrt(v[k][i] / c2) + 1e-8f);
+                      }
+                  return loss;
+              }
+
+              float[] create() {
+                  float[] x = new float[D];
+                  for (int i = 0; i < D; i++) x[i] = (float) r.nextGaussian();
+                  int n = 20;
+                  for (int s = 0; s < n; s++) {
+                      float t = s / (float) n;
+                      float[] y = forward(x, t)[3];
+                      for (int i = 0; i < D; i++) x[i] += (y[i] - x[i]) / (1 - t) / n;
+                  }
+                  return x;
+              }
+
+              void save(File f) throws IOException {
+                  File tmp = new File(f.getPath() + ".tmp");
+                  try (ObjectOutputStream o = new ObjectOutputStream(new BufferedOutputStream(new FileOutputStream(tmp)))) {
+                      o.writeInt(steps); o.writeObject(w);
+                  }
+                  tmp.renameTo(f);
+              }
+
+              void load(File f) throws Exception {
+                  try (ObjectInputStream i = new ObjectInputStream(new BufferedInputStream(new FileInputStream(f)))) {
+                      steps = i.readInt(); w = (float[][]) i.readObject();
+                  }
+              }
+          }
+          EOF
           cat > app/src/main/java/my/ai/Main.java <<'EOF'
           package my.ai;
           import android.app.Activity;
-          import android.content.ContentValues;
-          import android.graphics.Bitmap;
+          import android.content.*;
+          import android.graphics.*;
           import android.net.Uri;
           import android.os.Bundle;
           import android.provider.MediaStore;
           import android.widget.*;
-          import ai.onnxruntime.*;
           import java.io.*;
-          import java.nio.FloatBuffer;
           import java.util.*;
 
           public class Main extends Activity {
-              ImageView view; Button make, save; Bitmap last;
-              OrtEnvironment env = OrtEnvironment.getEnvironment(); OrtSession session;
+              Net net = new Net();
+              final ArrayList<float[]> data = new ArrayList<>();
+              volatile boolean training;
+              ImageView view; TextView info; Button learn; Bitmap last;
 
               public void onCreate(Bundle b) {
                   super.onCreate(b);
                   LinearLayout box = new LinearLayout(this);
                   box.setOrientation(LinearLayout.VERTICAL);
                   box.setPadding(32, 96, 32, 96);
+                  info = new TextView(this); info.setTextSize(18);
                   view = new ImageView(this);
-                  make = new Button(this); make.setText("Создать фото");
-                  save = new Button(this); save.setText("Сохранить в галерею");
+                  box.addView(info);
                   box.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
-                  box.addView(make); box.addView(save);
-                  setContentView(box);
-                  make.setOnClickListener(v -> {
-                      make.setEnabled(false); make.setText("Рисую...");
-                      new Thread(this::generate).start();
+                  button(box, "1. Добавить фото", () -> {
+                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*");
+                      i.addCategory(Intent.CATEGORY_OPENABLE);
+                      i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                      startActivityForResult(i, 1);
                   });
-                  save.setOnClickListener(v -> store());
-              }
-
-              void generate() {
+                  learn = button(box, "2. Учить / Стоп", this::toggle);
+                  button(box, "3. Создать фото", () -> new Thread(() -> {
+                      float[] x;
+                      synchronized (data) { x = net.create(); }
+                      runOnUiThread(() -> show(x));
+                  }).start());
+                  button(box, "Сохранить в галерею", this::store);
+                  button(box, "Стереть всё", () -> new android.app.AlertDialog.Builder(this)
+                      .setMessage("Стереть обучение и фото?")
+                      .setPositiveButton("Да", (d, w) -> {
+                          training = false;
+                          synchronized (data) { net = new Net(); data.clear(); file("net").delete(); file("data").delete(); }
+                          view.setImageDrawable(null); status("ИИ пустой");
+                      }).setNegativeButton("Нет", null).show());
+                  setContentView(box);
                   try {
-                      if (session == null) {
-                          InputStream in = getAssets().open("model.onnx");
-                          ByteArrayOutputStream out = new ByteArrayOutputStream();
-                          byte[] buf = new byte[65536]; int n;
-                          while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                          in.close();
-                          session = env.createSession(out.toByteArray());
-                      }
-                      int px = 64 * 64, steps = 30;
-                      float[] x = new float[3 * px];
-                      Random r = new Random();
-                      for (int i = 0; i < x.length; i++) x[i] = (float) r.nextGaussian();
-                      for (int s = 0; s < steps; s++) {
-                          try (OnnxTensor tx = OnnxTensor.createTensor(env, FloatBuffer.wrap(x), new long[]{1, 3, 64, 64});
-                               OnnxTensor tt = OnnxTensor.createTensor(env, FloatBuffer.wrap(new float[]{s / (float) steps}), new long[]{1})) {
-                              Map<String, OnnxTensor> feed = new HashMap<>();
-                              feed.put("x", tx); feed.put("t", tt);
-                              try (OrtSession.Result res = session.run(feed)) {
-                                  FloatBuffer v = ((OnnxTensor) res.get(0)).getFloatBuffer();
-                                  for (int i = 0; i < x.length; i++) x[i] += v.get(i) / steps;
-                              }
+                      if (file("net").exists()) net.load(file("net"));
+                      if (file("data").exists())
+                          try (ObjectInputStream in = new ObjectInputStream(new FileInputStream(file("data")))) {
+                              for (float[] f : (float[][]) in.readObject()) data.add(f);
                           }
-                      }
-                      int[] c = new int[px];
-                      for (int i = 0; i < px; i++)
-                          c[i] = 0xFF000000 | to(x[i]) << 16 | to(x[px + i]) << 8 | to(x[2 * px + i]);
-                      Bitmap small = Bitmap.createBitmap(c, 64, 64, Bitmap.Config.ARGB_8888);
-                      last = Bitmap.createScaledBitmap(small, 1024, 1024, true);
-                      runOnUiThread(() -> { view.setImageBitmap(last); done(); });
-                  } catch (Exception e) {
-                      runOnUiThread(() -> { toast("Ошибка: " + e.getMessage()); done(); });
-                  }
+                  } catch (Exception e) { toast("Не удалось загрузить память"); }
+                  status("Готов");
               }
 
-              int to(float f) { return Math.max(0, Math.min(255, (int) ((f + 1) * 127.5f))); }
-              void done() { make.setEnabled(true); make.setText("Создать фото"); }
+              Button button(LinearLayout box, String text, Runnable run) {
+                  Button b = new Button(this); b.setText(text);
+                  b.setOnClickListener(v -> run.run());
+                  box.addView(b); return b;
+              }
+              File file(String n) { return new File(getFilesDir(), n); }
+              void status(String s) { info.setText(s + "\nФото: " + data.size() + "   Шагов: " + net.steps); }
               void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+
+              protected void onActivityResult(int req, int res, Intent d) {
+                  if (res != RESULT_OK || d == null) return;
+                  ArrayList<Uri> list = new ArrayList<>();
+                  ClipData c = d.getClipData();
+                  if (c != null) for (int i = 0; i < c.getItemCount(); i++) list.add(c.getItemAt(i).getUri());
+                  else list.add(d.getData());
+                  new Thread(() -> {
+                      synchronized (data) {
+                          for (Uri u : list) try {
+                              Bitmap b = ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), u), (dec, inf, src) -> {
+                                  dec.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                                  dec.setTargetSampleSize(Math.max(1, Math.min(inf.getSize().getWidth(), inf.getSize().getHeight()) / 128));
+                              });
+                              int s = Math.min(b.getWidth(), b.getHeight());
+                              Bitmap q = Bitmap.createBitmap(b, (b.getWidth() - s) / 2, (b.getHeight() - s) / 2, s, s);
+                              q = Bitmap.createScaledBitmap(q, 32, 32, true);
+                              int[] p = new int[1024];
+                              q.getPixels(p, 0, 32, 0, 0, 32, 32);
+                              float[] f = new float[3072];
+                              for (int i = 0; i < 1024; i++) {
+                                  f[i] = Color.red(p[i]) / 127.5f - 1;
+                                  f[1024 + i] = Color.green(p[i]) / 127.5f - 1;
+                                  f[2048 + i] = Color.blue(p[i]) / 127.5f - 1;
+                              }
+                              data.add(f);
+                          } catch (Exception e) { }
+                          try (ObjectOutputStream o = new ObjectOutputStream(new FileOutputStream(file("data")))) {
+                              o.writeObject(data.toArray(new float[0][]));
+                          } catch (IOException e) { }
+                      }
+                      runOnUiThread(() -> status("Фото добавлены"));
+                  }).start();
+              }
+
+              void toggle() {
+                  if (training) { training = false; return; }
+                  if (data.isEmpty()) { toast("Сначала добавьте фото"); return; }
+                  training = true;
+                  learn.setKeepScreenOn(true);
+                  learn.setEnabled(true);
+                  new Thread(() -> {
+                      while (training) {
+                          synchronized (data) {
+                              if (!training || data.isEmpty()) break;
+                              float loss = net.train(data);
+                              int n = net.steps;
+                              if (n % 20 == 0) runOnUiThread(() -> status("Учусь, ошибка " + String.format("%.4f", loss)));
+                              if (n % 500 == 0) keep();
+                          }
+                          Thread.yield();
+                          try { Thread.sleep(1); } catch (InterruptedException e) { }
+                      }
+                      synchronized (data) { if (net.steps > 0) keep(); }
+                      training = false;
+                      runOnUiThread(() -> { learn.setKeepScreenOn(false); status("Остановлено"); });
+                  }).start();
+              }
+              void keep() { try { net.save(file("net")); } catch (IOException e) { } }
+              protected void onStop() { super.onStop(); training = false; }
+
+              void show(float[] x) {
+                  int[] c = new int[1024];
+                  for (int i = 0; i < 1024; i++) c[i] = Color.rgb(to(x[i]), to(x[1024 + i]), to(x[2048 + i]));
+                  last = Bitmap.createScaledBitmap(Bitmap.createBitmap(c, 32, 32, Bitmap.Config.ARGB_8888), 1024, 1024, true);
+                  view.setImageBitmap(last);
+              }
+              int to(float f) { return Math.max(0, Math.min(255, (int) ((f + 1) * 127.5f))); }
 
               void store() {
                   if (last == null) return;
@@ -231,13 +295,11 @@ jobs:
                   cv.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
                   Uri u = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
                   try (OutputStream o = getContentResolver().openOutputStream(u)) {
-                      last.compress(Bitmap.CompressFormat.PNG, 100, o);
-                      toast("Сохранено");
+                      last.compress(Bitmap.CompressFormat.PNG, 100, o); toast("Сохранено");
                   } catch (Exception e) { toast("Не удалось сохранить"); }
               }
           }
           EOF
-
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with: { name: apk, path: app/build/outputs/apk/debug/app-debug.apk }
