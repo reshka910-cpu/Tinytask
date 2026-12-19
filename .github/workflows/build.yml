@@ -1,4 +1,5 @@
-name: build
+name: Build MelonDraw APK
+
 on:
   push:
   workflow_dispatch:
@@ -7,388 +8,360 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: "17" }
+        with:
+          distribution: temurin
+          java-version: 17
+
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: "8.7" }
-      - name: Project
+        with:
+          gradle-version: 8.7
+
+      - name: Generate Android project
         run: |
-          mkdir -p app/src/main/java/my/ai
-          cat > settings.gradle <<'EOF'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
-          include ':app'
+          mkdir -p app/src/main/java/com/melondraw/ai
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "MelonDraw"
+          include(":app")
           EOF
-          cat > build.gradle <<'EOF'
-          plugins { id 'com.android.application' version '8.5.2' apply false }
-          EOF
-          cat > app/build.gradle <<'EOF'
-          plugins { id 'com.android.application' }
-          android {
-              namespace 'my.ai'
-              compileSdk 34
-              compileOptions { encoding 'UTF-8' }
-              defaultConfig { applicationId 'my.ai'; minSdk 29; targetSdk 34; versionCode 4; versionName '4.0' }
-              buildTypes { debug { debuggable false } }
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
           }
           EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.melondraw.ai"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.melondraw.ai"
+                  minSdk = 29
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+
           cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
-            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-            <uses-permission android:name="android.permission.WAKE_LOCK"/>
-            <application android:label="Мой ИИ" android:theme="@android:style/Theme.Material.NoActionBar">
-              <activity android:name=".Main" android:exported="true">
-                <intent-filter>
-                  <action android:name="android.intent.action.MAIN"/>
-                  <category android:name="android.intent.category.LAUNCHER"/>
-                </intent-filter>
-              </activity>
-              <service android:name=".Train" android:foregroundServiceType="dataSync" android:exported="false"/>
-            </application>
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="MelonDraw AI"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
           </manifest>
           EOF
-          cat > app/src/main/java/my/ai/Net.java <<'EOF'
-          package my.ai;
-          import java.io.*;
-          import java.util.*;
 
-          public class Net {
-              static final int D = 3072, H = 256;
-              final int[] in = {D + 16, H, H}, out = {H, H, D};
-              float[][] w = new float[6][], g = new float[6][], m = new float[6][], v = new float[6][];
-              int steps = 0;
-              final Random r = new Random();
+          cat > app/src/main/java/com/melondraw/ai/MainActivity.kt <<'EOF'
+          package com.melondraw.ai
 
-              Net() {
-                  for (int l = 0; l < 3; l++) {
-                      w[2*l] = new float[in[l] * out[l]];
-                      w[2*l+1] = new float[out[l]];
-                      float s = (float) (1 / Math.sqrt(in[l])) * (l == 2 ? 0.1f : 1f);
-                      for (int i = 0; i < w[2*l].length; i++) w[2*l][i] = (float) r.nextGaussian() * s;
+          import android.app.Activity
+          import android.content.ContentValues
+          import android.graphics.Bitmap
+          import android.graphics.Color
+          import android.graphics.drawable.BitmapDrawable
+          import android.os.Bundle
+          import android.provider.MediaStore
+          import android.text.InputType
+          import android.widget.*
+          import android.widget.LinearLayout.LayoutParams
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          class MainActivity : Activity() {
+              private val base = "https://generativelanguage.googleapis.com/v1beta/"
+              private lateinit var keyEt: EditText
+              private lateinit var spinner: Spinner
+              private lateinit var promptEt: EditText
+              private lateinit var wEt: EditText
+              private lateinit var hEt: EditText
+              private lateinit var gridEt: EditText
+              private lateinit var transCb: CheckBox
+              private lateinit var logTv: TextView
+              private lateinit var iv: ImageView
+              private lateinit var saveBtn: Button
+              private var result: Bitmap? = null
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun log(m: String) = runOnUiThread { logTv.append(m + "\n") }
+              private fun toast(m: String) = runOnUiThread { Toast.makeText(this, m, Toast.LENGTH_LONG).show() }
+
+              override fun onCreate(s: Bundle?) {
+                  super.onCreate(s)
+                  val prefs = getSharedPreferences("p", MODE_PRIVATE)
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(16), dp(36), dp(16), dp(24))
                   }
-                  for (int i = 0; i < 6; i++) {
-                      g[i] = new float[w[i].length]; m[i] = new float[w[i].length]; v[i] = new float[w[i].length];
+                  fun lbl(t: String) = TextView(this).apply { text = t; textSize = 13f; setPadding(0, dp(12), 0, dp(2)) }
+                  fun edit(hint: String) = EditText(this).apply { this.hint = hint; isSingleLine = true }
+
+                  root.addView(TextView(this).apply { text = "MelonDraw AI"; textSize = 24f })
+
+                  root.addView(lbl("Gemini API ключ"))
+                  keyEt = edit("AIza...").apply {
+                      inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                      setText(prefs.getString("key", ""))
                   }
-              }
+                  root.addView(keyEt)
 
-              float[][] forward(float[] x, float t) {
-                  float[][] a = {new float[D + 16], new float[H], new float[H], new float[D]};
-                  System.arraycopy(x, 0, a[0], 0, D);
-                  for (int k = 0; k < 8; k++) {
-                      double q = t * Math.PI * (1 << k) / 2;
-                      a[0][D + 2*k] = (float) Math.sin(q);
-                      a[0][D + 2*k + 1] = (float) Math.cos(q);
+                  val modelsBtn = Button(this).apply { text = "Получить доступные модели" }
+                  root.addView(modelsBtn)
+                  spinner = Spinner(this)
+                  root.addView(spinner)
+
+                  root.addView(lbl("Что нарисовать"))
+                  promptEt = EditText(this).apply { hint = "например: кот"; minLines = 2 }
+                  root.addView(promptEt)
+
+                  root.addView(lbl("Размер текстуры (пусто = ИИ найдёт сам)"))
+                  val row = LinearLayout(this)
+                  wEt = edit("ширина").apply { inputType = InputType.TYPE_CLASS_NUMBER }
+                  hEt = edit("высота").apply { inputType = InputType.TYPE_CLASS_NUMBER }
+                  row.addView(wEt, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                  row.addView(hEt, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                  root.addView(row)
+
+                  root.addView(lbl("Макс. сетка рисования (меньше = аккуратнее и надёжнее)"))
+                  gridEt = edit("64").apply { inputType = InputType.TYPE_CLASS_NUMBER; setText("64") }
+                  root.addView(gridEt)
+
+                  transCb = CheckBox(this).apply { text = "Прозрачный фон"; isChecked = true }
+                  root.addView(transCb)
+
+                  val drawBtn = Button(this).apply { text = "Нарисовать" }
+                  root.addView(drawBtn)
+
+                  iv = ImageView(this).apply {
+                      setBackgroundColor(Color.LTGRAY)
+                      adjustViewBounds = true
+                      scaleType = ImageView.ScaleType.FIT_CENTER
                   }
-                  for (int l = 0; l < 3; l++)
-                      for (int o = 0; o < out[l]; o++) {
-                          float s = w[2*l+1][o];
-                          for (int i = 0, p = o * in[l]; i < in[l]; i++, p++) s += w[2*l][p] * a[l][i];
-                          a[l+1][o] = l < 2 && s < 0 ? 0.1f * s : s;
-                      }
-                  return a;
-              }
+                  root.addView(iv, LayoutParams(LayoutParams.MATCH_PARENT, dp(300)).apply { topMargin = dp(12) })
 
-              // Один шаг обучения: из зашумленной картинки восстановить чистую
-              float train(List<float[]> data) {
-                  int bs = 8; float loss = 0;
-                  for (float[] gr : g) Arrays.fill(gr, 0);
-                  for (int b = 0; b < bs; b++) {
-                      float[] img = data.get(r.nextInt(data.size()));
-                      float t = r.nextFloat();
-                      float[] x = new float[D];
-                      for (int i = 0; i < D; i++) x[i] = (1 - t) * (float) r.nextGaussian() + t * img[i];
-                      float[][] a = forward(x, t);
-                      float[] d = new float[D];
-                      for (int i = 0; i < D; i++) {
-                          float e = a[3][i] - img[i];
-                          loss += e * e / (D * bs);
-                          d[i] = e / (32 * bs);
-                      }
-                      for (int l = 2; l >= 0; l--) {
-                          float[] prev = new float[in[l]];
-                          for (int o = 0; o < out[l]; o++) {
-                              float e = d[o];
-                              if (l < 2 && a[l+1][o] < 0) e *= 0.1f;
-                              g[2*l+1][o] += e;
-                              for (int i = 0, p = o * in[l]; i < in[l]; i++, p++) {
-                                  g[2*l][p] += e * a[l][i];
-                                  prev[i] += e * w[2*l][p];
-                              }
-                          }
-                          d = prev;
-                      }
-                  }
-                  steps++;
-                  float c1 = (float) (1 - Math.pow(0.9, steps)), c2 = (float) (1 - Math.pow(0.999, steps));
-                  for (int k = 0; k < 6; k++)
-                      for (int i = 0; i < w[k].length; i++) {
-                          m[k][i] = 0.9f * m[k][i] + 0.1f * g[k][i];
-                          v[k][i] = 0.999f * v[k][i] + 0.001f * g[k][i] * g[k][i];
-                          w[k][i] -= 0.0003f * (m[k][i] / c1) / ((float) Math.sqrt(v[k][i] / c2) + 1e-8f);
-                      }
-                  return loss;
-              }
+                  saveBtn = Button(this).apply { text = "Сохранить PNG в галерею"; isEnabled = false }
+                  root.addView(saveBtn)
 
-              float[] create() {
-                  float[] x = new float[D];
-                  for (int i = 0; i < D; i++) x[i] = (float) r.nextGaussian();
-                  int n = 20;
-                  for (int s = 0; s < n; s++) {
-                      float t = s / (float) n;
-                      float[] y = forward(x, t)[3];
-                      for (int i = 0; i < D; i++) x[i] += (y[i] - x[i]) / (1 - t) / n;
-                  }
-                  return x;
-              }
+                  logTv = TextView(this).apply { textSize = 13f; setTextIsSelectable(true); setPadding(0, dp(12), 0, 0) }
+                  root.addView(logTv)
 
-              void save(File f) throws IOException {
-                  File tmp = new File(f.getPath() + ".tmp");
-                  try (ObjectOutputStream o = new ObjectOutputStream(new BufferedOutputStream(new FileOutputStream(tmp)))) {
-                      o.writeInt(steps); o.writeObject(w);
-                  }
-                  tmp.renameTo(f);
-              }
+                  setContentView(ScrollView(this).apply { addView(root) })
 
-              void load(File f) throws Exception {
-                  try (ObjectInputStream i = new ObjectInputStream(new BufferedInputStream(new FileInputStream(f)))) {
-                      steps = i.readInt(); w = (float[][]) i.readObject();
-                  }
-              }
-          }
-          EOF
-          cat > app/src/main/java/my/ai/Train.java <<'EOF'
-          package my.ai;
-          import android.app.*;
-          import android.content.Intent;
-          import android.os.*;
-          import java.io.*;
-
-          public class Train extends Service {
-              Thread worker;
-              public IBinder onBind(Intent i) { return null; }
-
-              public int onStartCommand(Intent i, int flags, int id) {
-                  NotificationManager nm = getSystemService(NotificationManager.class);
-                  nm.createNotificationChannel(new NotificationChannel("t", "Обучение", NotificationManager.IMPORTANCE_LOW));
-                  startForeground(1, note("Учусь..."));
-                  if (i != null && "stop".equals(i.getAction())) Main.training = false;
-                  if (worker != null && worker.isAlive()) return START_NOT_STICKY;
-                  Main.load(this);
-                  worker = new Thread(() -> {
-                      PowerManager.WakeLock lock = getSystemService(PowerManager.class)
-                          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ai:train");
-                      lock.acquire();
-                      while (Main.training) {
-                          synchronized (Main.data) {
-                              if (!Main.training || Main.data.isEmpty()) break;
-                              Main.loss = Main.net.train(Main.data);
-                              if (Main.net.steps % 100 == 0) nm.notify(1, note("Шагов: " + Main.net.steps));
-                              if (Main.net.steps % 500 == 0) keep();
-                          }
-                          SystemClock.sleep(1);
-                      }
-                      synchronized (Main.data) { if (Main.net.steps > 0) keep(); }
-                      Main.training = false;
-                      lock.release();
-                      stopForeground(true);
-                      stopSelf();
-                  });
-                  worker.start();
-                  return START_NOT_STICKY;
-              }
-
-              Notification note(String s) {
-                  PendingIntent stop = PendingIntent.getService(this, 0,
-                      new Intent(this, Train.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
-                  return new Notification.Builder(this, "t")
-                      .setSmallIcon(android.R.drawable.ic_popup_sync)
-                      .setContentTitle("ИИ учится").setContentText(s)
-                      .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE))
-                      .addAction(new Notification.Action.Builder(null, "Стоп", stop).build())
-                      .setOnlyAlertOnce(true).build();
-              }
-              void keep() { try { Main.net.save(new File(getFilesDir(), "net")); } catch (IOException e) { } }
-          }
-          EOF
-          cat > app/src/main/java/my/ai/Main.java <<'EOF'
-          package my.ai;
-          import android.app.Activity;
-          import android.content.*;
-          import android.graphics.*;
-          import android.net.Uri;
-          import android.os.Bundle;
-          import android.provider.MediaStore;
-          import android.widget.*;
-          import java.io.*;
-          import java.util.*;
-
-          public class Main extends Activity {
-              static Net net = new Net();
-              static final ArrayList<float[]> data = new ArrayList<>();
-              static volatile boolean training;
-              static volatile float loss;
-              static boolean loaded;
-              final android.os.Handler ui = new android.os.Handler();
-              final Runnable tick = new Runnable() { public void run() {
-                  if (training) status("Учусь, ошибка " + String.format("%.4f", loss));
-                  ui.postDelayed(this, 1000);
-              } };
-              ImageView view; TextView info; Button learn; Bitmap last;
-
-              public void onCreate(Bundle b) {
-                  super.onCreate(b);
-                  LinearLayout box = new LinearLayout(this);
-                  box.setOrientation(LinearLayout.VERTICAL);
-                  box.setPadding(32, 96, 32, 96);
-                  info = new TextView(this); info.setTextSize(18);
-                  view = new ImageView(this);
-                  box.addView(info);
-                  box.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
-                  button(box, "1. Добавить фото", () -> {
-                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*");
-                      i.addCategory(Intent.CATEGORY_OPENABLE);
-                      i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                      startActivityForResult(i, 1);
-                  });
-              button(box, "1б. Добавить ZIP-архив", () -> {
-                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*");
-                  i.addCategory(Intent.CATEGORY_OPENABLE);
-                  startActivityForResult(i, 3);
-              });
-                  learn = button(box, "2. Учить / Стоп", this::toggle);
-                  button(box, "3. Создать фото", () -> new Thread(() -> {
-                      float[] x;
-                      synchronized (data) { x = net.create(); }
-                      runOnUiThread(() -> show(x));
-                  }).start());
-                  button(box, "Сохранить в галерею", this::store);
-                  button(box, "Стереть всё", () -> new android.app.AlertDialog.Builder(this)
-                      .setMessage("Стереть обучение и фото?")
-                      .setPositiveButton("Да", (d, w) -> {
-                          training = false;
-                          synchronized (data) { net = new Net(); data.clear(); file("net").delete(); file("data").delete(); }
-                          view.setImageDrawable(null); status("ИИ пустой");
-                      }).setNegativeButton("Нет", null).show());
-                  setContentView(box);
-                  load(this);
-                  if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
-                  status("Готов");
-              }
-
-              Button button(LinearLayout box, String text, Runnable run) {
-                  Button b = new Button(this); b.setText(text);
-                  b.setOnClickListener(v -> run.run());
-                  box.addView(b); return b;
-              }
-              File file(String n) { return new File(getFilesDir(), n); }
-              void status(String s) { info.setText(s + "\nФото: " + data.size() + "   Шагов: " + net.steps); }
-              void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
-
-              protected void onActivityResult(int req, int res, Intent d) {
-                  if (res != RESULT_OK || d == null) return;
-                  ArrayList<Uri> list = new ArrayList<>();
-                  ClipData c = d.getClipData();
-                  if (c != null) for (int i = 0; i < c.getItemCount(); i++) list.add(c.getItemAt(i).getUri());
-                  else list.add(d.getData());
-                  status("Загружаю...");
-                  new Thread(() -> {
-                      int before = data.size();
-                      for (Uri u : list)
+                  modelsBtn.setOnClickListener {
+                      val key = keyEt.text.toString().trim()
+                      if (key.isEmpty()) { toast("Вставь API ключ"); return@setOnClickListener }
+                      prefs.edit().putString("key", key).apply()
+                      log("Загружаю модели...")
+                      Thread {
                           try {
-                              if (req == 3) zip(u);
-                              else add(ImageDecoder.createSource(getContentResolver(), u));
-                          } catch (Exception e) { }
-                      synchronized (data) {
-                          try (ObjectOutputStream o = new ObjectOutputStream(new BufferedOutputStream(new FileOutputStream(file("data"))))) {
-                              o.writeObject(data.toArray(new float[0][]));
-                          } catch (IOException e) { }
-                      }
-                      int added = data.size() - before;
-                      runOnUiThread(() -> status("Добавлено: " + added));
-                  }).start();
-              }
-
-              void zip(Uri u) throws IOException {
-                  try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(
-                          getContentResolver().openInputStream(u), java.nio.charset.StandardCharsets.ISO_8859_1)) {
-                      java.util.zip.ZipEntry e;
-                      byte[] buf = new byte[65536];
-                      while ((e = z.getNextEntry()) != null && data.size() < 2000) {
-                          if (!e.getName().toLowerCase().matches(".*\\.(jpg|jpeg|png|webp)")) continue;
-                          ByteArrayOutputStream o = new ByteArrayOutputStream();
-                          int n;
-                          while ((n = z.read(buf)) > 0 && o.size() < 30000000) o.write(buf, 0, n);
-                          try { add(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(o.toByteArray()))); }
-                          catch (Exception bad) { }
-                      }
+                              val j = JSONObject(http("GET", base + "models?pageSize=200", null, key))
+                              val arr = j.getJSONArray("models")
+                              val list = ArrayList<String>()
+                              for (i in 0 until arr.length()) {
+                                  val m = arr.getJSONObject(i)
+                                  val methods = m.optJSONArray("supportedGenerationMethods") ?: continue
+                                  if (!methods.toString().contains("generateContent")) continue
+                                  val n = m.getString("name").removePrefix("models/")
+                                  if (listOf("tts", "image", "embedding", "live", "audio", "aqa").any { n.contains(it) }) continue
+                                  list.add(n)
+                              }
+                              runOnUiThread {
+                                  spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, list)
+                                  val last = prefs.getString("model", null)
+                                  if (last != null && list.contains(last)) spinner.setSelection(list.indexOf(last))
+                                  logTv.append("Моделей доступно: ${list.size}\n")
+                              }
+                          } catch (e: Exception) { log("Ошибка: ${e.message}") }
+                      }.start()
                   }
-              }
 
-              void add(ImageDecoder.Source source) throws IOException {
-                  if (data.size() >= 2000) return;
-                  Bitmap b = ImageDecoder.decodeBitmap(source, (dec, inf, src) -> {
-                      dec.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-                      dec.setTargetSampleSize(Math.max(1, Math.min(inf.getSize().getWidth(), inf.getSize().getHeight()) / 128));
-                  });
-                  int s = Math.min(b.getWidth(), b.getHeight());
-                  Bitmap q = Bitmap.createBitmap(b, (b.getWidth() - s) / 2, (b.getHeight() - s) / 2, s, s);
-                  q = Bitmap.createScaledBitmap(q, 32, 32, true);
-                  int[] p = new int[1024];
-                  q.getPixels(p, 0, 32, 0, 0, 32, 32);
-                  float[] f = new float[3072];
-                  for (int i = 0; i < 1024; i++) {
-                      f[i] = Color.red(p[i]) / 127.5f - 1;
-                      f[1024 + i] = Color.green(p[i]) / 127.5f - 1;
-                      f[2048 + i] = Color.blue(p[i]) / 127.5f - 1;
+                  drawBtn.setOnClickListener {
+                      val key = keyEt.text.toString().trim()
+                      val req = promptEt.text.toString().trim()
+                      val model = spinner.selectedItem as? String
+                      if (key.isEmpty() || req.isEmpty() || model == null) {
+                          toast("Нужны: ключ, список моделей и запрос"); return@setOnClickListener
+                      }
+                      prefs.edit().putString("key", key).putString("model", model).apply()
+                      val w0 = wEt.text.toString().toIntOrNull() ?: 0
+                      val h0 = hEt.text.toString().toIntOrNull() ?: 0
+                      val grid = (gridEt.text.toString().toIntOrNull() ?: 64).coerceIn(16, 128)
+                      val transparent = transCb.isChecked
+                      saveBtn.isEnabled = false
+                      logTv.text = ""
+                      Thread { runDraw(key, model, req, w0, h0, grid, transparent) }.start()
                   }
-        
-                  synchronized (data) { data.add(f); }
+
+                  saveBtn.setOnClickListener { save() }
               }
 
-              void toggle() {
-                  if (training) { training = false; status("Остановлено"); return; }
-                  if (data.isEmpty()) { toast("Сначала добавьте фото"); return; }
-                  training = true;
-                  startForegroundService(new Intent(this, Train.class));
-                  status("Учусь в фоне");
-              }
-              static synchronized void load(Context c) {
-                  if (loaded) return;
-                  loaded = true;
+              private fun runDraw(key: String, model: String, req: String, w0: Int, h0: Int, grid: Int, transparent: Boolean) {
                   try {
-                      File n = new File(c.getFilesDir(), "net"), d = new File(c.getFilesDir(), "data");
-                      if (n.exists()) net.load(n);
-                      if (d.exists())
-                          try (ObjectInputStream in = new ObjectInputStream(new FileInputStream(d))) {
-                              for (float[] f : (float[][]) in.readObject()) data.add(f);
+                      var w = w0
+                      var h = h0
+                      var obj = "задан вручную"
+                      if (w < 1 || h < 1) {
+                          log("🔎 Ищу в интернете, на какой объект Melon Playground лучше нарисовать «$req»...")
+                          val t = gen(key, model, """
+                              You help modders of the Android game Melon Playground (sandbox by TripleDot).
+                              Use Google Search. The user wants to paint a custom texture in the game's mod/item texture editor: "$req".
+                              Find which in-game object is the best canvas for this drawing: a large flat paintable surface with enough texture resolution (for example a brick or a board is much better than a small bottle). Then find the pixel resolution of that object's paintable texture.
+                              If you cannot confirm the size from sources, give your best estimate and set confidence to low.
+                              End your answer with ONE flat JSON object and nothing after it:
+                              {"object":"name","width":N,"height":N,"confidence":"high|medium|low","reason":"short explanation in Russian"}
+                          """.trimIndent(), search = true, json = false)
+                          try {
+                              val o = JSONObject(t.substring(t.lastIndexOf('{'), t.lastIndexOf('}') + 1))
+                              obj = o.optString("object", "?")
+                              w = o.getInt("width"); h = o.getInt("height")
+                              log("📦 Объект: $obj\n📐 Размер: ${w}×${h} (уверенность: ${o.optString("confidence")})\n💬 ${o.optString("reason")}")
+                          } catch (e: Exception) {
+                              w = 64; h = 64
+                              log("⚠️ Не удалось разобрать ответ поиска, беру 64×64. Укажи размер вручную, если знаешь.")
                           }
-                  } catch (Exception e) { Toast.makeText(c, "Не удалось загрузить память", Toast.LENGTH_LONG).show(); }
-              }
-              protected void onStart() { super.onStart(); ui.post(tick); }
-              protected void onStop() { super.onStop(); ui.removeCallbacks(tick); }
+                      }
+                      w = w.coerceIn(8, 512); h = h.coerceIn(8, 512)
+                      val f = Math.ceil(maxOf(w, h) / grid.toDouble()).toInt().coerceAtLeast(1)
+                      val gw = Math.round(w.toDouble() / f).toInt().coerceAtLeast(4)
+                      val gh = Math.round(h.toDouble() / f).toInt().coerceAtLeast(4)
+                      log("🎨 Рисую сетку ${gw}×${gh}" + if (f > 1) " и увеличиваю до ${w}×${h}" else "")
 
-              void show(float[] x) {
-                  int[] c = new int[1024];
-                  for (int i = 0; i < 1024; i++) c[i] = Color.rgb(to(x[i]), to(x[1024 + i]), to(x[2048 + i]));
-                  last = Bitmap.createScaledBitmap(Bitmap.createBitmap(c, 32, 32, Bitmap.Config.ARGB_8888), 1024, 1024, true);
-                  view.setImageBitmap(last);
-              }
-              int to(float f) { return Math.max(0, Math.min(255, (int) ((f + 1) * 127.5f))); }
+                      val bg = if (transparent) "Background must be transparent ('.')." else "Fill the entire canvas, including a fitting background."
+                      val t2 = gen(key, model, """
+                          Create careful pixel art of: "$req".
+                          It will be used as a texture for the object "$obj" in the game Melon Playground.
+                          Canvas is exactly $gw columns by $gh rows. $bg
+                          Compose the subject so it fills the canvas nicely, with clean dark outline, simple shading, readable shapes, max 16 colors. Be precise, symmetrical where appropriate, and no stray pixels.
+                          Return JSON only: {"palette":{"a":"#RRGGBB","b":"#RRGGBB"},"rows":["...",...]}
+                          "rows" has exactly $gh strings, each exactly $gw characters. Each character is a palette key, or '.' for transparent.
+                      """.trimIndent(), search = false, json = true)
 
-              void store() {
-                  if (last == null) return;
-                  ContentValues cv = new ContentValues();
-                  cv.put(MediaStore.Images.Media.DISPLAY_NAME, "ai_" + System.currentTimeMillis() + ".png");
-                  cv.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
-                  Uri u = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
-                  try (OutputStream o = getContentResolver().openOutputStream(u)) {
-                      last.compress(Bitmap.CompressFormat.PNG, 100, o); toast("Сохранено");
-                  } catch (Exception e) { toast("Не удалось сохранить"); }
+                      val o = JSONObject(t2.substring(t2.indexOf('{'), t2.lastIndexOf('}') + 1))
+                      val pal = o.getJSONObject("palette")
+                      val rows = o.getJSONArray("rows")
+                      val map = HashMap<Char, Int>()
+                      pal.keys().forEach { k -> try { map[k[0]] = Color.parseColor(pal.getString(k)) } catch (_: Exception) {} }
+                      val small = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888)
+                      for (y in 0 until gh) {
+                          val r = if (y < rows.length()) rows.getString(y) else ""
+                          for (x in 0 until gw) {
+                              val c = if (x < r.length) r[x] else '.'
+                              small.setPixel(x, y, map[c] ?: Color.TRANSPARENT)
+                          }
+                      }
+                      val big = if (f > 1 || gw != w || gh != h) Bitmap.createScaledBitmap(small, w, h, false) else small
+                      result = big
+                      runOnUiThread {
+                          val d = BitmapDrawable(resources, big)
+                          d.setFilterBitmap(false)
+                          iv.setImageDrawable(d)
+                          saveBtn.isEnabled = true
+                          logTv.append("✅ Готово: ${w}×${h}\n")
+                      }
+                  } catch (e: Exception) { log("Ошибка: ${e.message}") }
+              }
+
+              private fun gen(key: String, model: String, prompt: String, search: Boolean, json: Boolean): String {
+                  val tools = if (search) listOf("google_search", "google_search_retrieval", null) else listOf(null)
+                  var last: Exception? = null
+                  for (tool in tools) {
+                      try { return genOnce(key, model, prompt, tool, json) }
+                      catch (e: Exception) {
+                          last = e
+                          if (tool != null) log("⚠️ Поиск ($tool) не сработал: ${e.message?.take(150)}")
+                      }
+                  }
+                  throw last!!
+              }
+
+              private fun genOnce(key: String, model: String, prompt: String, tool: String?, json: Boolean): String {
+                  val b = JSONObject()
+                  b.put("contents", JSONArray().put(JSONObject().put("role", "user")
+                      .put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                  if (tool != null) b.put("tools", JSONArray().put(JSONObject().put(tool, JSONObject())))
+                  val gc = JSONObject().put("temperature", if (json) 0.5 else 0.2)
+                  if (json) gc.put("responseMimeType", "application/json")
+                  b.put("generationConfig", gc)
+                  val r = JSONObject(http("POST", base + "models/$model:generateContent", b.toString(), key))
+                  val parts = r.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                  val sb = StringBuilder()
+                  for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text", ""))
+                  return sb.toString()
+              }
+
+              private fun http(method: String, url: String, body: String?, key: String): String {
+                  val c = URL(url).openConnection() as HttpURLConnection
+                  c.requestMethod = method
+                  c.connectTimeout = 30000
+                  c.readTimeout = 240000
+                  c.setRequestProperty("x-goog-api-key", key)
+                  if (body != null) {
+                      c.doOutput = true
+                      c.setRequestProperty("Content-Type", "application/json")
+                      c.outputStream.use { it.write(body.toByteArray()) }
+                  }
+                  val code = c.responseCode
+                  val s = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
+                  if (code !in 200..299) throw Exception("HTTP $code: ${s.take(300)}")
+                  return s
+              }
+
+              private fun save() {
+                  val bmp = result ?: return
+                  val v = ContentValues().apply {
+                      put(MediaStore.Images.Media.DISPLAY_NAME, "melon_${System.currentTimeMillis()}.png")
+                      put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                      put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/MelonDraw")
+                  }
+                  val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)
+                  if (uri == null) { toast("Не удалось сохранить"); return }
+                  contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                  toast("Сохранено: Pictures/MelonDraw")
               }
           }
           EOF
-      - run: gradle assembleDebug --no-daemon
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
       - uses: actions/upload-artifact@v4
-        with: { name: apk, path: app/build/outputs/apk/debug/app-debug.apk }
+        with:
+          name: MelonDraw-AI-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
