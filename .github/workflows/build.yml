@@ -93,7 +93,13 @@ jobs:
           import android.app.Activity
           import android.content.ContentValues
           import android.graphics.Bitmap
+          import android.graphics.Canvas
           import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.graphics.RectF
+          import android.util.Base64
+          import java.io.ByteArrayOutputStream
           import android.graphics.drawable.BitmapDrawable
           import android.os.Bundle
           import android.provider.MediaStore
@@ -114,6 +120,7 @@ jobs:
               private lateinit var hEt: EditText
               private lateinit var gridEt: EditText
               private lateinit var transCb: CheckBox
+              private lateinit var refineCb: CheckBox
               private lateinit var logTv: TextView
               private lateinit var iv: ImageView
               private lateinit var saveBtn: Button
@@ -165,6 +172,8 @@ jobs:
 
                   transCb = CheckBox(this).apply { text = "Прозрачный фон"; isChecked = true }
                   root.addView(transCb)
+                  refineCb = CheckBox(this).apply { text = "Улучшать по картинке (ИИ смотрит и правит, 2 прохода)"; isChecked = true }
+                  root.addView(refineCb)
 
                   val drawBtn = Button(this).apply { text = "Нарисовать" }
                   root.addView(drawBtn)
@@ -224,85 +233,203 @@ jobs:
                       val h0 = hEt.text.toString().toIntOrNull() ?: 0
                       val grid = (gridEt.text.toString().toIntOrNull() ?: 64).coerceIn(16, 128)
                       val transparent = transCb.isChecked
+                      val refine = refineCb.isChecked
                       saveBtn.isEnabled = false
                       logTv.text = ""
-                      Thread { runDraw(key, model, req, w0, h0, grid, transparent) }.start()
+                      Thread { runDraw(key, model, req, w0, h0, grid, transparent, refine) }.start()
                   }
 
                   saveBtn.setOnClickListener { save() }
               }
 
-              private fun runDraw(key: String, model: String, req: String, w0: Int, h0: Int, grid: Int, transparent: Boolean) {
+              private fun runDraw(key: String, model: String, req: String, w0: Int, h0: Int, grid: Int, transparent: Boolean, refine: Boolean) {
                   try {
                       var w = w0
                       var h = h0
                       var obj = "задан вручную"
                       if (w < 1 || h < 1) {
                           log("🔎 Ищу в интернете, на какой объект Melon Playground лучше нарисовать «$req»...")
-                          val t = gen(key, model, """
-                              You help modders of the Android game Melon Playground (sandbox by TripleDot).
-                              Use Google Search. The user wants to paint a custom texture in the game's mod/item texture editor: "$req".
-                              Find which in-game object is the best canvas for this drawing: a large flat paintable surface with enough texture resolution (for example a brick or a board is much better than a small bottle). Then find the pixel resolution of that object's paintable texture.
-                              If you cannot confirm the size from sources, give your best estimate and set confidence to low.
-                              End your answer with ONE flat JSON object and nothing after it:
-                              {"object":"name","width":N,"height":N,"confidence":"high|medium|low","reason":"short explanation in Russian"}
-                          """.trimIndent(), search = true, json = false)
-                          try {
-                              val o = JSONObject(t.substring(t.lastIndexOf('{'), t.lastIndexOf('}') + 1))
-                              obj = o.optString("object", "?")
-                              w = o.getInt("width"); h = o.getInt("height")
-                              log("📦 Объект: $obj\n📐 Размер: ${w}×${h} (уверенность: ${o.optString("confidence")})\n💬 ${o.optString("reason")}")
-                          } catch (e: Exception) {
-                              w = 64; h = 64
-                              log("⚠️ Не удалось разобрать ответ поиска, беру 64×64. Укажи размер вручную, если знаешь.")
+                          var conf = ""
+                          var reason = ""
+                          w = 0; h = 0
+                          for (attempt in 1..2) {
+                              val extra = if (attempt == 2) "Search harder: modding guides, wiki, Reddit, YouTube descriptions, texture size of items in the mod editor." else ""
+                              val t = gen(key, model, """
+                                  You help modders of the Android game Melon Playground (sandbox by TripleDot).
+                                  Use Google Search. The user wants to paint a custom texture for the game's mod editor: "$req".
+                                  Find which in-game object is the best canvas for this drawing (a large flat paintable surface with a high texture resolution; a brick or board is far better than a small bottle) and the exact pixel resolution of that object's paintable texture.
+                                  Do NOT guess. If no source states the texture size, set width and height to 0 and confidence to low.
+                                  $extra
+                                  End your answer with ONE flat JSON object and nothing after it:
+                                  {"object":"name","width":N,"height":N,"confidence":"high|medium|low","reason":"short explanation in Russian"}
+                              """.trimIndent(), search = true, json = false)
+                              try {
+                                  val o = JSONObject(t.substring(t.lastIndexOf('{'), t.lastIndexOf('}') + 1))
+                                  obj = o.optString("object", "?")
+                                  conf = o.optString("confidence", "low").lowercase()
+                                  reason = o.optString("reason")
+                                  val ww = o.optInt("width", 0)
+                                  val hh = o.optInt("height", 0)
+                                  if (ww > 0 && hh > 0) { w = ww; h = hh } else conf = "low"
+                                  if (conf != "low") break
+                              } catch (e: Exception) { }
+                          }
+                          if (w < 1 || h < 1) {
+                              log("❌ Размер текстуры найти не удалось (объект: $obj). Впиши ширину и высоту вручную и нажми «Нарисовать».")
+                              return
+                          }
+                          log("📦 Объект: $obj\n📐 Размер: ${w}×${h} (уверенность: $conf)\n💬 $reason")
+                          if (conf == "low" || conf == "") {
+                              runOnUiThread { wEt.setText("$w"); hEt.setText("$h") }
+                              log("⚠️ Размер найден ненадёжно. Я вписал его в поля выше: проверь/исправь и нажми «Нарисовать» ещё раз.")
+                              return
                           }
                       }
-                      w = w.coerceIn(8, 512); h = h.coerceIn(8, 512)
+                      w = w.coerceIn(8, 1024); h = h.coerceIn(8, 1024)
                       val f = Math.ceil(maxOf(w, h) / grid.toDouble()).toInt().coerceAtLeast(1)
-                      val gw = Math.round(w.toDouble() / f).toInt().coerceAtLeast(4)
-                      val gh = Math.round(h.toDouble() / f).toInt().coerceAtLeast(4)
-                      log("🎨 Рисую сетку ${gw}×${gh}" + if (f > 1) " и увеличиваю до ${w}×${h}" else "")
+                      val gw = Math.round(w.toDouble() / f).toInt().coerceAtLeast(8)
+                      val gh = Math.round(h.toDouble() / f).toInt().coerceAtLeast(8)
+                      log("🧠 Продумываю композицию и рисую (сетка ${gw}×${gh}" + (if (f > 1) ", потом увеличение до ${w}×${h}" else "") + ")...")
 
-                      val bg = if (transparent) "Background must be transparent ('.')." else "Fill the entire canvas, including a fitting background."
+                      val bg = if (transparent) "Do not draw any background (transparent)." else "Start with a background rect covering the whole canvas in a fitting color."
                       val t2 = gen(key, model, """
-                          Create careful pixel art of: "$req".
-                          It will be used as a texture for the object "$obj" in the game Melon Playground.
-                          Canvas is exactly $gw columns by $gh rows. $bg
-                          Compose the subject so it fills the canvas nicely, with clean dark outline, simple shading, readable shapes, max 16 colors. Be precise, symmetrical where appropriate, and no stray pixels.
-                          Return JSON only: {"palette":{"a":"#RRGGBB","b":"#RRGGBB"},"rows":["...",...]}
-                          "rows" has exactly $gh strings, each exactly $gw characters. Each character is a palette key, or '.' for transparent.
+                          Design a pixel-art sprite of "$req" as vector shapes on a canvas of $gw x $gh units (x to the right, y down, origin top-left).
+                          It will be used as a texture on the object "$obj" in the game Melon Playground. $bg
+                          Shape types, drawn in order from back to front:
+                          {"t":"rect","x":0,"y":0,"w":4,"h":3,"c":"#RRGGBB"}
+                          {"t":"ellipse","cx":10,"cy":10,"rx":4,"ry":3,"c":"#RRGGBB"}
+                          {"t":"poly","p":[[x,y],[x,y],[x,y]],"c":"#RRGGBB"}
+                          {"t":"line","x1":0,"y1":0,"x2":5,"y2":5,"w":1,"c":"#RRGGBB"}
+                          Rules: front view, the subject is centered and fills at least 85% of the canvas, keep a 1 unit margin, instantly recognizable silhouette, all characteristic features present (face, hat, beard, hands, feet, etc.), correct proportions, 3 tones per material (base, shadow, highlight), eyes with a white and a dark pupil. Do NOT draw outlines (they are added automatically). Use 25 to 70 shapes. Use decimal coordinates inside the canvas only.
+                          First write a short "plan": the parts of the subject with their approximate boxes in canvas coordinates. Then "shapes".
+                          Return JSON only: {"plan":"...","shapes":[...]}
                       """.trimIndent(), search = false, json = true)
 
-                      val o = JSONObject(t2.substring(t2.indexOf('{'), t2.lastIndexOf('}') + 1))
-                      val pal = o.getJSONObject("palette")
-                      val rows = o.getJSONArray("rows")
-                      val map = HashMap<Char, Int>()
-                      pal.keys().forEach { k -> try { map[k[0]] = Color.parseColor(pal.getString(k)) } catch (_: Exception) {} }
-                      val small = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888)
-                      for (y in 0 until gh) {
-                          val r = if (y < rows.length()) rows.getString(y) else ""
-                          for (x in 0 until gw) {
-                              val c = if (x < r.length) r[x] else '.'
-                              small.setPixel(x, y, map[c] ?: Color.TRANSPARENT)
+                      var json = extractJson(t2)
+                      var small = render(json, gw, gh, transparent)
+                      showBmp(small, w, h)
+                      log("🖼 Первый вариант готов")
+
+                      if (refine) {
+                          for (round in 1..2) {
+                              log("🔍 Проверка №$round: смотрю на результат и исправляю...")
+                              try {
+                                  val t3 = gen(key, model, """
+                                      This image is a ${gw}x$gh pixel render (gray = transparent) of your shapes for "$req". Here is the JSON that produced it:
+                                      ${json.getJSONArray("shapes")}
+                                      Look at the image critically. Is it clearly recognizable as "$req"? Are proportions, parts, colors, shading and the silhouette good? Fix everything that is wrong, add missing features, remove mess. Keep the same canvas size and shape format.
+                                      Return JSON only: {"plan":"what you fixed","shapes":[...full improved list...]}
+                                  """.trimIndent(), search = false, json = true, img = previewB64(small))
+                                  val j2 = extractJson(t3)
+                                  small = render(j2, gw, gh, transparent)
+                                  json = j2
+                                  showBmp(small, w, h)
+                              } catch (e: Exception) {
+                                  log("⚠️ Проверка не удалась (${e.message?.take(120)}). Оставляю прошлый вариант.")
+                                  break
+                              }
                           }
                       }
-                      val big = if (f > 1 || gw != w || gh != h) Bitmap.createScaledBitmap(small, w, h, false) else small
-                      result = big
-                      runOnUiThread {
-                          val d = BitmapDrawable(resources, big)
-                          d.setFilterBitmap(false)
-                          iv.setImageDrawable(d)
-                          saveBtn.isEnabled = true
-                          logTv.append("✅ Готово: ${w}×${h}\n")
-                      }
+                      log("✅ Готово: ${w}×${h}")
                   } catch (e: Exception) { log("Ошибка: ${e.message}") }
               }
 
-              private fun gen(key: String, model: String, prompt: String, search: Boolean, json: Boolean): String {
+              private fun extractJson(t: String): JSONObject = JSONObject(t.substring(t.indexOf('{'), t.lastIndexOf('}') + 1))
+
+              private fun col(s: String): Int {
+                  var c = s.trim()
+                  if (c.length == 4 && c[0] == '#') c = "#" + c[1] + c[1] + c[2] + c[2] + c[3] + c[3]
+                  return Color.parseColor(c)
+              }
+
+              private fun render(o: JSONObject, gw: Int, gh: Int, transparent: Boolean): Bitmap {
+                  val bmp = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888)
+                  val cv = Canvas(bmp)
+                  val p = Paint()
+                  p.isAntiAlias = false
+                  p.isFilterBitmap = false
+                  val arr = o.getJSONArray("shapes")
+                  for (i in 0 until arr.length()) {
+                      try {
+                          val s = arr.getJSONObject(i)
+                          fun d(k: String) = s.getDouble(k).toFloat()
+                          p.color = col(s.getString("c"))
+                          p.style = Paint.Style.FILL
+                          when (s.getString("t")) {
+                              "rect" -> cv.drawRect(d("x"), d("y"), d("x") + d("w"), d("y") + d("h"), p)
+                              "ellipse" -> cv.drawOval(RectF(d("cx") - d("rx"), d("cy") - d("ry"), d("cx") + d("rx"), d("cy") + d("ry")), p)
+                              "poly" -> {
+                                  val pts = s.getJSONArray("p")
+                                  val path = Path()
+                                  for (j in 0 until pts.length()) {
+                                      val pt = pts.getJSONArray(j)
+                                      val x = pt.getDouble(0).toFloat()
+                                      val y = pt.getDouble(1).toFloat()
+                                      if (j == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                  }
+                                  path.close()
+                                  cv.drawPath(path, p)
+                              }
+                              "line" -> {
+                                  p.style = Paint.Style.STROKE
+                                  p.strokeWidth = maxOf(1f, s.optDouble("w", 1.0).toFloat())
+                                  p.strokeCap = Paint.Cap.SQUARE
+                                  cv.drawLine(d("x1"), d("y1"), d("x2"), d("y2"), p)
+                              }
+                          }
+                      } catch (_: Exception) { }
+                  }
+                  return if (transparent) outline(bmp) else bmp
+              }
+
+              private fun outline(b: Bitmap): Bitmap {
+                  val w = b.width
+                  val h = b.height
+                  val out = b.copy(Bitmap.Config.ARGB_8888, true)
+                  val oc = Color.parseColor("#1B1B1B")
+                  val dx = intArrayOf(1, -1, 0, 0)
+                  val dy = intArrayOf(0, 0, 1, -1)
+                  for (y in 0 until h) for (x in 0 until w) {
+                      if (Color.alpha(b.getPixel(x, y)) > 0) continue
+                      var near = false
+                      for (k in 0..3) {
+                          val nx = x + dx[k]
+                          val ny = y + dy[k]
+                          if (nx in 0 until w && ny in 0 until h && Color.alpha(b.getPixel(nx, ny)) > 0) near = true
+                      }
+                      if (near) out.setPixel(x, y, oc)
+                  }
+                  return out
+              }
+
+              private fun previewB64(b: Bitmap): String {
+                  val s = maxOf(1, 512 / maxOf(b.width, b.height))
+                  val up = Bitmap.createScaledBitmap(b, b.width * s, b.height * s, false)
+                  val bg = Bitmap.createBitmap(up.width, up.height, Bitmap.Config.ARGB_8888)
+                  val cv = Canvas(bg)
+                  cv.drawColor(Color.parseColor("#CCCCCC"))
+                  cv.drawBitmap(up, 0f, 0f, null)
+                  val bos = ByteArrayOutputStream()
+                  bg.compress(Bitmap.CompressFormat.PNG, 100, bos)
+                  return Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+              }
+
+              private fun showBmp(small: Bitmap, w: Int, h: Int) {
+                  val big = if (small.width != w || small.height != h) Bitmap.createScaledBitmap(small, w, h, false) else small
+                  result = big
+                  runOnUiThread {
+                      val d = BitmapDrawable(resources, big)
+                      d.setFilterBitmap(false)
+                      iv.setImageDrawable(d)
+                      saveBtn.isEnabled = true
+                  }
+              }
+
+              private fun gen(key: String, model: String, prompt: String, search: Boolean, json: Boolean, img: String? = null): String {
                   val tools = if (search) listOf("google_search", "google_search_retrieval", null) else listOf(null)
                   var last: Exception? = null
                   for (tool in tools) {
-                      try { return genOnce(key, model, prompt, tool, json) }
+                      try { return genOnce(key, model, prompt, tool, json, img) }
                       catch (e: Exception) {
                           last = e
                           if (tool != null) log("⚠️ Поиск ($tool) не сработал: ${e.message?.take(150)}")
@@ -311,12 +438,14 @@ jobs:
                   throw last!!
               }
 
-              private fun genOnce(key: String, model: String, prompt: String, tool: String?, json: Boolean): String {
+              private fun genOnce(key: String, model: String, prompt: String, tool: String?, json: Boolean, img: String?): String {
+                  val parts0 = JSONArray()
+                  if (img != null) parts0.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/png").put("data", img)))
+                  parts0.put(JSONObject().put("text", prompt))
                   val b = JSONObject()
-                  b.put("contents", JSONArray().put(JSONObject().put("role", "user")
-                      .put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                  b.put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts0)))
                   if (tool != null) b.put("tools", JSONArray().put(JSONObject().put(tool, JSONObject())))
-                  val gc = JSONObject().put("temperature", if (json) 0.5 else 0.2)
+                  val gc = JSONObject().put("temperature", if (json) 0.7 else 0.2)
                   if (json) gc.put("responseMimeType", "application/json")
                   b.put("generationConfig", gc)
                   val r = JSONObject(http("POST", base + "models/$model:generateContent", b.toString(), key))
