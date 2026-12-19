@@ -1,8 +1,9 @@
-name: Build MelonDraw APK
+name: Build AutoSwipe APK
 
 on:
-  push:
   workflow_dispatch:
+  push:
+    branches: [main, master]
 
 jobs:
   build:
@@ -21,476 +22,365 @@ jobs:
 
       - name: Generate Android project
         run: |
-          mkdir -p app/src/main/java/com/melondraw/ai
+          mkdir -p proj/app/src/main/java/com/example/autoswipe proj/app/src/main/res/xml proj/app/src/main/res/values proj/app/src/main/res/drawable
+          cd proj
 
-          cat > settings.gradle.kts <<'EOF'
+          cat > settings.gradle <<'EOF'
           pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
+            repositories { google(); mavenCentral(); gradlePluginPortal() }
           }
           dependencyResolutionManagement {
-              repositories { google(); mavenCentral() }
+            repositories { google(); mavenCentral() }
           }
-          rootProject.name = "MelonDraw"
-          include(":app")
+          rootProject.name = "AutoSwipe"
+          include ':app'
           EOF
 
-          cat > build.gradle.kts <<'EOF'
-          plugins {
-              id("com.android.application") version "8.5.2" apply false
-              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
-          }
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.0' apply false }
           EOF
 
           cat > gradle.properties <<'EOF'
-          org.gradle.jvmargs=-Xmx3g
-          android.useAndroidX=true
-          kotlin.code.style=official
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
           EOF
 
-          cat > app/build.gradle.kts <<'EOF'
-          plugins {
-              id("com.android.application")
-              id("org.jetbrains.kotlin.android")
-          }
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
           android {
-              namespace = "com.melondraw.ai"
-              compileSdk = 34
-              defaultConfig {
-                  applicationId = "com.melondraw.ai"
-                  minSdk = 29
-                  targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
-              }
-              compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-              kotlinOptions { jvmTarget = "17" }
+            namespace 'com.example.autoswipe'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.example.autoswipe'
+              minSdk 26
+              targetSdk 34
+              versionCode 2
+              versionName '2.0'
+            }
+            compileOptions {
+              sourceCompatibility JavaVersion.VERSION_17
+              targetCompatibility JavaVersion.VERSION_17
+            }
           }
           EOF
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.INTERNET" />
-              <application
-                  android:label="MelonDraw AI"
-                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
-                  <activity android:name=".MainActivity" android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-              </application>
+            <queries>
+              <package android:name="com.zhiliaoapp.musically"/>
+              <package android:name="com.ss.android.ugc.trill"/>
+            </queries>
+            <application android:label="AutoSwipe" android:icon="@drawable/ic"
+                android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".SwipeService" android:exported="true"
+                  android:label="AutoSwipe"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter>
+                  <action android:name="android.accessibilityservice.AccessibilityService"/>
+                </intent-filter>
+                <meta-data android:name="android.accessibilityservice"
+                    android:resource="@xml/accessibility_config"/>
+              </service>
+              <service android:name=".ToggleTile" android:exported="true"
+                  android:label="Автолистание" android:icon="@drawable/ic"
+                  android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+                <intent-filter>
+                  <action android:name="android.service.quicksettings.action.QS_TILE"/>
+                </intent-filter>
+              </service>
+            </application>
           </manifest>
           EOF
 
-          cat > app/src/main/java/com/melondraw/ai/MainActivity.kt <<'EOF'
-          package com.melondraw.ai
+          cat > app/src/main/res/drawable/ic.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp" android:height="48dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+            <path android:fillColor="#FF2196F3" android:pathData="M8,5v14l11,-7z"/>
+          </vector>
+          EOF
 
-          import android.app.Activity
-          import android.content.ContentValues
-          import android.graphics.Bitmap
-          import android.graphics.Canvas
-          import android.graphics.Color
-          import android.graphics.Paint
-          import android.graphics.Path
-          import android.graphics.RectF
-          import android.util.Base64
-          import java.io.ByteArrayOutputStream
-          import android.graphics.drawable.BitmapDrawable
-          import android.os.Bundle
-          import android.provider.MediaStore
-          import android.text.InputType
-          import android.widget.*
-          import android.widget.LinearLayout.LayoutParams
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import java.net.HttpURLConnection
-          import java.net.URL
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+            <string name="desc">Сам листает видео в TikTok, когда видео закончилось. Ничего не рисует поверх экрана.</string>
+          </resources>
+          EOF
 
-          class MainActivity : Activity() {
-              private val base = "https://generativelanguage.googleapis.com/v1beta/"
-              private lateinit var keyEt: EditText
-              private lateinit var spinner: Spinner
-              private lateinit var promptEt: EditText
-              private lateinit var wEt: EditText
-              private lateinit var hEt: EditText
-              private lateinit var gridEt: EditText
-              private lateinit var transCb: CheckBox
-              private lateinit var refineCb: CheckBox
-              private lateinit var logTv: TextView
-              private lateinit var iv: ImageView
-              private lateinit var saveBtn: Button
-              private var result: Bitmap? = null
+          cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault"
+              android:canPerformGestures="true"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="300"
+              android:description="@string/desc"/>
+          EOF
 
-              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-              private fun log(m: String) = runOnUiThread { logTv.append(m + "\n") }
-              private fun toast(m: String) = runOnUiThread { Toast.makeText(this, m, Toast.LENGTH_LONG).show() }
+          cat > app/src/main/java/com/example/autoswipe/ToggleTile.java <<'EOF'
+          package com.example.autoswipe;
 
-              override fun onCreate(s: Bundle?) {
-                  super.onCreate(s)
-                  val prefs = getSharedPreferences("p", MODE_PRIVATE)
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(dp(16), dp(36), dp(16), dp(24))
-                  }
-                  fun lbl(t: String) = TextView(this).apply { text = t; textSize = 13f; setPadding(0, dp(12), 0, dp(2)) }
-                  fun edit(hint: String) = EditText(this).apply { this.hint = hint; isSingleLine = true }
+          import android.content.SharedPreferences;
+          import android.service.quicksettings.Tile;
+          import android.service.quicksettings.TileService;
 
-                  root.addView(TextView(this).apply { text = "MelonDraw AI"; textSize = 24f })
+          public class ToggleTile extends TileService {
+            @Override public void onStartListening() { update(); }
 
-                  root.addView(lbl("Gemini API ключ"))
-                  keyEt = edit("AIza...").apply {
-                      inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                      setText(prefs.getString("key", ""))
-                  }
-                  root.addView(keyEt)
+            @Override public void onClick() {
+              SharedPreferences sp = getSharedPreferences("s", 0);
+              sp.edit().putBoolean("on", !sp.getBoolean("on", false)).apply();
+              update();
+              SwipeService s = SwipeService.instance;
+              if (s != null) s.kick();
+            }
 
-                  val modelsBtn = Button(this).apply { text = "Получить доступные модели" }
-                  root.addView(modelsBtn)
-                  spinner = Spinner(this)
-                  root.addView(spinner)
+            void update() {
+              Tile t = getQsTile();
+              if (t == null) return;
+              boolean on = getSharedPreferences("s", 0).getBoolean("on", false);
+              t.setLabel("Автолистание");
+              t.setState(on ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
+              t.updateTile();
+            }
+          }
+          EOF
 
-                  root.addView(lbl("Что нарисовать"))
-                  promptEt = EditText(this).apply { hint = "например: кот"; minLines = 2 }
-                  root.addView(promptEt)
+          cat > app/src/main/java/com/example/autoswipe/MainActivity.java <<'EOF'
+          package com.example.autoswipe;
 
-                  root.addView(lbl("Размер текстуры (пусто = ИИ найдёт сам)"))
-                  val row = LinearLayout(this)
-                  wEt = edit("ширина").apply { inputType = InputType.TYPE_CLASS_NUMBER }
-                  hEt = edit("высота").apply { inputType = InputType.TYPE_CLASS_NUMBER }
-                  row.addView(wEt, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                  row.addView(hEt, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                  root.addView(row)
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.Switch;
+          import android.widget.TextView;
+          import android.widget.Toast;
 
-                  root.addView(lbl("Макс. сетка рисования (меньше = аккуратнее и надёжнее)"))
-                  gridEt = edit("64").apply { inputType = InputType.TYPE_CLASS_NUMBER; setText("64") }
-                  root.addView(gridEt)
+          public class MainActivity extends Activity {
+            SharedPreferences sp;
+            TextView capText;
 
-                  transCb = CheckBox(this).apply { text = "Прозрачный фон"; isChecked = true }
-                  root.addView(transCb)
-                  refineCb = CheckBox(this).apply { text = "Улучшать по картинке (ИИ смотрит и правит, 2 прохода)"; isChecked = true }
-                  root.addView(refineCb)
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              sp = getSharedPreferences("s", 0);
+              int p = (int) (20 * getResources().getDisplayMetrics().density);
+              LinearLayout root = new LinearLayout(this);
+              root.setOrientation(LinearLayout.VERTICAL);
+              root.setPadding(p, p, p, p);
 
-                  val drawBtn = Button(this).apply { text = "Нарисовать" }
-                  root.addView(drawBtn)
+              Switch sw = new Switch(this);
+              sw.setText("Автолистание TikTok");
+              sw.setTextSize(24);
+              sw.setChecked(sp.getBoolean("on", false));
+              sw.setOnCheckedChangeListener((v, on) -> {
+                sp.edit().putBoolean("on", on).apply();
+                SwipeService s = SwipeService.instance;
+                if (s != null) s.kick();
+                else if (on) Toast.makeText(this, "Сначала включите службу доступности", Toast.LENGTH_LONG).show();
+              });
+              root.addView(sw);
 
-                  iv = ImageView(this).apply {
-                      setBackgroundColor(Color.LTGRAY)
-                      adjustViewBounds = true
-                      scaleType = ImageView.ScaleType.FIT_CENTER
-                  }
-                  root.addView(iv, LayoutParams(LayoutParams.MATCH_PARENT, dp(300)).apply { topMargin = dp(12) })
+              capText = new TextView(this);
+              capText.setTextSize(20);
+              capText.setPadding(0, p, 0, 0);
+              root.addView(capText);
 
-                  saveBtn = Button(this).apply { text = "Сохранить PNG в галерею"; isEnabled = false }
-                  root.addView(saveBtn)
+              LinearLayout row = new LinearLayout(this);
+              row.setOrientation(LinearLayout.HORIZONTAL);
+              row.addView(btn("−  5 с", v -> changeCap(-5)));
+              row.addView(btn("+  5 с", v -> changeCap(5)));
+              root.addView(row);
+              refresh();
 
-                  logTv = TextView(this).apply { textSize = 13f; setTextIsSelectable(true); setPadding(0, dp(12), 0, 0) }
-                  root.addView(logTv)
+              TextView t = new TextView(this);
+              t.setTextSize(18);
+              t.setPadding(0, p, 0, p);
+              t.setText("Как пользоваться:\n"
+                + "1. Нажмите «Включить службу» и включите AutoSwipe. Если Android не даёт: Настройки → Приложения → AutoSwipe → ⋮ → «Разрешить ограниченные настройки».\n"
+                + "2. Включите переключатель выше. Для удобства добавьте плитку «Автолистание» в шторку быстрых настроек (карандаш → найти плитку): так можно включать и выключать, не выходя из TikTok.\n"
+                + "3. Откройте официальный TikTok. Приложение листает видео, когда оно закончилось. Если видео очень длинное, пропустит его через указанное время.\n\n"
+                + "Ничего не рисуется поверх TikTok. Работает только когда TikTok открыт и экран включён.");
+              root.addView(t);
 
-                  setContentView(ScrollView(this).apply { addView(root) })
+              root.addView(btn("Включить службу", v ->
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+              root.addView(btn("Открыть TikTok", v -> {
+                Intent i = getPackageManager().getLaunchIntentForPackage("com.zhiliaoapp.musically");
+                if (i == null) i = getPackageManager().getLaunchIntentForPackage("com.ss.android.ugc.trill");
+                if (i != null) startActivity(i);
+                else Toast.makeText(this, "TikTok не найден", Toast.LENGTH_LONG).show();
+              }));
 
-                  modelsBtn.setOnClickListener {
-                      val key = keyEt.text.toString().trim()
-                      if (key.isEmpty()) { toast("Вставь API ключ"); return@setOnClickListener }
-                      prefs.edit().putString("key", key).apply()
-                      log("Загружаю модели...")
-                      Thread {
-                          try {
-                              val j = JSONObject(http("GET", base + "models?pageSize=200", null, key))
-                              val arr = j.getJSONArray("models")
-                              val list = ArrayList<String>()
-                              for (i in 0 until arr.length()) {
-                                  val m = arr.getJSONObject(i)
-                                  val methods = m.optJSONArray("supportedGenerationMethods") ?: continue
-                                  if (!methods.toString().contains("generateContent")) continue
-                                  val n = m.getString("name").removePrefix("models/")
-                                  if (listOf("tts", "image", "embedding", "live", "audio", "aqa").any { n.contains(it) }) continue
-                                  list.add(n)
-                              }
-                              runOnUiThread {
-                                  spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, list)
-                                  val last = prefs.getString("model", null)
-                                  if (last != null && list.contains(last)) spinner.setSelection(list.indexOf(last))
-                                  logTv.append("Моделей доступно: ${list.size}\n")
-                              }
-                          } catch (e: Exception) { log("Ошибка: ${e.message}") }
-                      }.start()
-                  }
+              ScrollView sv = new ScrollView(this);
+              sv.addView(root);
+              setContentView(sv);
+            }
 
-                  drawBtn.setOnClickListener {
-                      val key = keyEt.text.toString().trim()
-                      val req = promptEt.text.toString().trim()
-                      val model = spinner.selectedItem as? String
-                      if (key.isEmpty() || req.isEmpty() || model == null) {
-                          toast("Нужны: ключ, список моделей и запрос"); return@setOnClickListener
+            void changeCap(int d) {
+              int c = Math.max(10, Math.min(900, sp.getInt("cap", 60) + d));
+              sp.edit().putInt("cap", c).apply();
+              refresh();
+            }
+
+            void refresh() {
+              capText.setText("Пропускать видео, которое идёт дольше: " + sp.getInt("cap", 60) + " с");
+            }
+
+            Button btn(String s, View.OnClickListener l) {
+              Button b = new Button(this);
+              b.setText(s);
+              b.setTextSize(20);
+              b.setOnClickListener(l);
+              return b;
+            }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/autoswipe/SwipeService.java <<'EOF'
+          package com.example.autoswipe;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.content.SharedPreferences;
+          import android.graphics.Path;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.PowerManager;
+          import android.util.DisplayMetrics;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+
+          public class SwipeService extends AccessibilityService {
+            static volatile SwipeService instance;
+            static final String P1 = "com.zhiliaoapp.musically", P2 = "com.ss.android.ugc.trill";
+
+            final Handler h = new Handler(Looper.getMainLooper());
+            SharedPreferences sp;
+            PowerManager pm;
+            boolean inTikTok, looping;
+            float prevFrac = -1;
+            long videoStart;
+
+            final Runnable loop = new Runnable() {
+              @Override public void run() {
+                if (!sp.getBoolean("on", false) || !inTikTok || !pm.isInteractive()) {
+                  looping = false;
+                  return;
+                }
+                long now = System.currentTimeMillis();
+                boolean next = false;
+                AccessibilityNodeInfo root = getRootInActiveWindow();
+                if (root != null) {
+                  CharSequence pk = root.getPackageName();
+                  if (pk != null && isTikTok(pk.toString())) {
+                    AccessibilityNodeInfo n = findRange(root, 0);
+                    if (n != null) {
+                      AccessibilityNodeInfo.RangeInfo r = n.getRangeInfo();
+                      float span = r.getMax() - r.getMin();
+                      if (span > 0) {
+                        float f = (r.getCurrent() - r.getMin()) / span;
+                        if (prevFrac >= 0) {
+                          if (prevFrac > 0.8f && f < 0.2f) next = true;
+                          else if (f < prevFrac - 0.3f) videoStart = now;
+                        }
+                        if (f >= 0.995f) next = true;
+                        prevFrac = f;
                       }
-                      prefs.edit().putString("key", key).putString("model", model).apply()
-                      val w0 = wEt.text.toString().toIntOrNull() ?: 0
-                      val h0 = hEt.text.toString().toIntOrNull() ?: 0
-                      val grid = (gridEt.text.toString().toIntOrNull() ?: 64).coerceIn(16, 128)
-                      val transparent = transCb.isChecked
-                      val refine = refineCb.isChecked
-                      saveBtn.isEnabled = false
-                      logTv.text = ""
-                      Thread { runDraw(key, model, req, w0, h0, grid, transparent, refine) }.start()
+                    }
                   }
-
-                  saveBtn.setOnClickListener { save() }
+                }
+                int cap = sp.getInt("cap", 60);
+                if (!next && now - videoStart >= cap * 1000L) next = true;
+                if (next) {
+                  swipe();
+                  videoStart = now;
+                  prevFrac = -1;
+                }
+                h.postDelayed(this, 1000);
               }
+            };
 
-              private fun runDraw(key: String, model: String, req: String, w0: Int, h0: Int, grid: Int, transparent: Boolean, refine: Boolean) {
-                  try {
-                      var w = w0
-                      var h = h0
-                      var obj = "задан вручную"
-                      if (w < 1 || h < 1) {
-                          log("🔎 Ищу в интернете, на какой объект Melon Playground лучше нарисовать «$req»...")
-                          var conf = ""
-                          var reason = ""
-                          w = 0; h = 0
-                          for (attempt in 1..2) {
-                              val extra = if (attempt == 2) "Search harder: modding guides, wiki, Reddit, YouTube descriptions, texture size of items in the mod editor." else ""
-                              val t = gen(key, model, """
-                                  You help modders of the Android game Melon Playground (sandbox by TripleDot).
-                                  Use Google Search. The user wants to paint a custom texture for the game's mod editor: "$req".
-                                  Find which in-game object is the best canvas for this drawing (a large flat paintable surface with a high texture resolution; a brick or board is far better than a small bottle) and the exact pixel resolution of that object's paintable texture.
-                                  Do NOT guess. If no source states the texture size, set width and height to 0 and confidence to low.
-                                  $extra
-                                  End your answer with ONE flat JSON object and nothing after it:
-                                  {"object":"name","width":N,"height":N,"confidence":"high|medium|low","reason":"short explanation in Russian"}
-                              """.trimIndent(), search = true, json = false)
-                              try {
-                                  val o = JSONObject(t.substring(t.lastIndexOf('{'), t.lastIndexOf('}') + 1))
-                                  obj = o.optString("object", "?")
-                                  conf = o.optString("confidence", "low").lowercase()
-                                  reason = o.optString("reason")
-                                  val ww = o.optInt("width", 0)
-                                  val hh = o.optInt("height", 0)
-                                  if (ww > 0 && hh > 0) { w = ww; h = hh } else conf = "low"
-                                  if (conf != "low") break
-                              } catch (e: Exception) { }
-                          }
-                          if (w < 1 || h < 1) {
-                              log("❌ Размер текстуры найти не удалось (объект: $obj). Впиши ширину и высоту вручную и нажми «Нарисовать».")
-                              return
-                          }
-                          log("📦 Объект: $obj\n📐 Размер: ${w}×${h} (уверенность: $conf)\n💬 $reason")
-                          if (conf == "low" || conf == "") {
-                              runOnUiThread { wEt.setText("$w"); hEt.setText("$h") }
-                              log("⚠️ Размер найден ненадёжно. Я вписал его в поля выше: проверь/исправь и нажми «Нарисовать» ещё раз.")
-                              return
-                          }
-                      }
-                      w = w.coerceIn(8, 1024); h = h.coerceIn(8, 1024)
-                      val f = Math.ceil(maxOf(w, h) / grid.toDouble()).toInt().coerceAtLeast(1)
-                      val gw = Math.round(w.toDouble() / f).toInt().coerceAtLeast(8)
-                      val gh = Math.round(h.toDouble() / f).toInt().coerceAtLeast(8)
-                      log("🧠 Продумываю композицию и рисую (сетка ${gw}×${gh}" + (if (f > 1) ", потом увеличение до ${w}×${h}" else "") + ")...")
+            @Override protected void onServiceConnected() {
+              instance = this;
+              sp = getSharedPreferences("s", 0);
+              pm = (PowerManager) getSystemService(POWER_SERVICE);
+            }
 
-                      val bg = if (transparent) "Do not draw any background (transparent)." else "Start with a background rect covering the whole canvas in a fitting color."
-                      val t2 = gen(key, model, """
-                          Design a pixel-art sprite of "$req" as vector shapes on a canvas of $gw x $gh units (x to the right, y down, origin top-left).
-                          It will be used as a texture on the object "$obj" in the game Melon Playground. $bg
-                          Shape types, drawn in order from back to front:
-                          {"t":"rect","x":0,"y":0,"w":4,"h":3,"c":"#RRGGBB"}
-                          {"t":"ellipse","cx":10,"cy":10,"rx":4,"ry":3,"c":"#RRGGBB"}
-                          {"t":"poly","p":[[x,y],[x,y],[x,y]],"c":"#RRGGBB"}
-                          {"t":"line","x1":0,"y1":0,"x2":5,"y2":5,"w":1,"c":"#RRGGBB"}
-                          Rules: front view, the subject is centered and fills at least 85% of the canvas, keep a 1 unit margin, instantly recognizable silhouette, all characteristic features present (face, hat, beard, hands, feet, etc.), correct proportions, 3 tones per material (base, shadow, highlight), eyes with a white and a dark pupil. Do NOT draw outlines (they are added automatically). Use 25 to 70 shapes. Use decimal coordinates inside the canvas only.
-                          First write a short "plan": the parts of the subject with their approximate boxes in canvas coordinates. Then "shapes".
-                          Return JSON only: {"plan":"...","shapes":[...]}
-                      """.trimIndent(), search = false, json = true)
+            boolean isTikTok(String p) { return p.equals(P1) || p.equals(P2); }
 
-                      var json = extractJson(t2)
-                      var small = render(json, gw, gh, transparent)
-                      showBmp(small, w, h)
-                      log("🖼 Первый вариант готов")
+            void kick() {
+              h.post(() -> {
+                if (!looping && sp.getBoolean("on", false) && inTikTok) {
+                  looping = true;
+                  videoStart = System.currentTimeMillis();
+                  prevFrac = -1;
+                  h.postDelayed(loop, 1000);
+                }
+              });
+            }
 
-                      if (refine) {
-                          for (round in 1..2) {
-                              log("🔍 Проверка №$round: смотрю на результат и исправляю...")
-                              try {
-                                  val t3 = gen(key, model, """
-                                      This image is a ${gw}x$gh pixel render (gray = transparent) of your shapes for "$req". Here is the JSON that produced it:
-                                      ${json.getJSONArray("shapes")}
-                                      Look at the image critically. Is it clearly recognizable as "$req"? Are proportions, parts, colors, shading and the silhouette good? Fix everything that is wrong, add missing features, remove mess. Keep the same canvas size and shape format.
-                                      Return JSON only: {"plan":"what you fixed","shapes":[...full improved list...]}
-                                  """.trimIndent(), search = false, json = true, img = previewB64(small))
-                                  val j2 = extractJson(t3)
-                                  small = render(j2, gw, gh, transparent)
-                                  json = j2
-                                  showBmp(small, w, h)
-                              } catch (e: Exception) {
-                                  log("⚠️ Проверка не удалась (${e.message?.take(120)}). Оставляю прошлый вариант.")
-                                  break
-                              }
-                          }
-                      }
-                      log("✅ Готово: ${w}×${h}")
-                  } catch (e: Exception) { log("Ошибка: ${e.message}") }
+            AccessibilityNodeInfo findRange(AccessibilityNodeInfo node, int depth) {
+              if (depth > 25) return null;
+              if (node.getRangeInfo() != null && node.isVisibleToUser()) return node;
+              for (int i = 0; i < node.getChildCount(); i++) {
+                AccessibilityNodeInfo c = node.getChild(i);
+                if (c != null) {
+                  AccessibilityNodeInfo r = findRange(c, depth + 1);
+                  if (r != null) return r;
+                }
               }
+              return null;
+            }
 
-              private fun extractJson(t: String): JSONObject = JSONObject(t.substring(t.indexOf('{'), t.lastIndexOf('}') + 1))
+            void swipe() {
+              DisplayMetrics m = getResources().getDisplayMetrics();
+              Path p = new Path();
+              float x = m.widthPixels * 0.4f;
+              p.moveTo(x, m.heightPixels * 0.78f);
+              p.lineTo(x, m.heightPixels * 0.25f);
+              GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(p, 0, 250)).build();
+              dispatchGesture(g, null, null);
+            }
 
-              private fun col(s: String): Int {
-                  var c = s.trim()
-                  if (c.length == 4 && c[0] == '#') c = "#" + c[1] + c[1] + c[2] + c[2] + c[3] + c[3]
-                  return Color.parseColor(c)
-              }
+            @Override public void onAccessibilityEvent(AccessibilityEvent e) {
+              CharSequence c = e.getPackageName();
+              if (c == null) return;
+              String p = c.toString();
+              if (p.equals(getPackageName()) || p.equals("com.android.systemui")
+                  || p.contains("inputmethod") || p.contains("keyboard")) return;
+              inTikTok = isTikTok(p);
+              if (inTikTok) kick();
+            }
 
-              private fun render(o: JSONObject, gw: Int, gh: Int, transparent: Boolean): Bitmap {
-                  val bmp = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888)
-                  val cv = Canvas(bmp)
-                  val p = Paint()
-                  p.isAntiAlias = false
-                  p.isFilterBitmap = false
-                  val arr = o.getJSONArray("shapes")
-                  for (i in 0 until arr.length()) {
-                      try {
-                          val s = arr.getJSONObject(i)
-                          fun d(k: String) = s.getDouble(k).toFloat()
-                          p.color = col(s.getString("c"))
-                          p.style = Paint.Style.FILL
-                          when (s.getString("t")) {
-                              "rect" -> cv.drawRect(d("x"), d("y"), d("x") + d("w"), d("y") + d("h"), p)
-                              "ellipse" -> cv.drawOval(RectF(d("cx") - d("rx"), d("cy") - d("ry"), d("cx") + d("rx"), d("cy") + d("ry")), p)
-                              "poly" -> {
-                                  val pts = s.getJSONArray("p")
-                                  val path = Path()
-                                  for (j in 0 until pts.length()) {
-                                      val pt = pts.getJSONArray(j)
-                                      val x = pt.getDouble(0).toFloat()
-                                      val y = pt.getDouble(1).toFloat()
-                                      if (j == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                                  }
-                                  path.close()
-                                  cv.drawPath(path, p)
-                              }
-                              "line" -> {
-                                  p.style = Paint.Style.STROKE
-                                  p.strokeWidth = maxOf(1f, s.optDouble("w", 1.0).toFloat())
-                                  p.strokeCap = Paint.Cap.SQUARE
-                                  cv.drawLine(d("x1"), d("y1"), d("x2"), d("y2"), p)
-                              }
-                          }
-                      } catch (_: Exception) { }
-                  }
-                  return if (transparent) outline(bmp) else bmp
-              }
+            @Override public void onInterrupt() {}
 
-              private fun outline(b: Bitmap): Bitmap {
-                  val w = b.width
-                  val h = b.height
-                  val out = b.copy(Bitmap.Config.ARGB_8888, true)
-                  val oc = Color.parseColor("#1B1B1B")
-                  val dx = intArrayOf(1, -1, 0, 0)
-                  val dy = intArrayOf(0, 0, 1, -1)
-                  for (y in 0 until h) for (x in 0 until w) {
-                      if (Color.alpha(b.getPixel(x, y)) > 0) continue
-                      var near = false
-                      for (k in 0..3) {
-                          val nx = x + dx[k]
-                          val ny = y + dy[k]
-                          if (nx in 0 until w && ny in 0 until h && Color.alpha(b.getPixel(nx, ny)) > 0) near = true
-                      }
-                      if (near) out.setPixel(x, y, oc)
-                  }
-                  return out
-              }
-
-              private fun previewB64(b: Bitmap): String {
-                  val s = maxOf(1, 512 / maxOf(b.width, b.height))
-                  val up = Bitmap.createScaledBitmap(b, b.width * s, b.height * s, false)
-                  val bg = Bitmap.createBitmap(up.width, up.height, Bitmap.Config.ARGB_8888)
-                  val cv = Canvas(bg)
-                  cv.drawColor(Color.parseColor("#CCCCCC"))
-                  cv.drawBitmap(up, 0f, 0f, null)
-                  val bos = ByteArrayOutputStream()
-                  bg.compress(Bitmap.CompressFormat.PNG, 100, bos)
-                  return Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
-              }
-
-              private fun showBmp(small: Bitmap, w: Int, h: Int) {
-                  val big = if (small.width != w || small.height != h) Bitmap.createScaledBitmap(small, w, h, false) else small
-                  result = big
-                  runOnUiThread {
-                      val d = BitmapDrawable(resources, big)
-                      d.setFilterBitmap(false)
-                      iv.setImageDrawable(d)
-                      saveBtn.isEnabled = true
-                  }
-              }
-
-              private fun gen(key: String, model: String, prompt: String, search: Boolean, json: Boolean, img: String? = null): String {
-                  val tools = if (search) listOf("google_search", "google_search_retrieval", null) else listOf(null)
-                  var last: Exception? = null
-                  for (tool in tools) {
-                      try { return genOnce(key, model, prompt, tool, json, img) }
-                      catch (e: Exception) {
-                          last = e
-                          if (tool != null) log("⚠️ Поиск ($tool) не сработал: ${e.message?.take(150)}")
-                      }
-                  }
-                  throw last!!
-              }
-
-              private fun genOnce(key: String, model: String, prompt: String, tool: String?, json: Boolean, img: String?): String {
-                  val parts0 = JSONArray()
-                  if (img != null) parts0.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/png").put("data", img)))
-                  parts0.put(JSONObject().put("text", prompt))
-                  val b = JSONObject()
-                  b.put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts0)))
-                  if (tool != null) b.put("tools", JSONArray().put(JSONObject().put(tool, JSONObject())))
-                  val gc = JSONObject().put("temperature", if (json) 0.7 else 0.2)
-                  if (json) gc.put("responseMimeType", "application/json")
-                  b.put("generationConfig", gc)
-                  val r = JSONObject(http("POST", base + "models/$model:generateContent", b.toString(), key))
-                  val parts = r.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-                  val sb = StringBuilder()
-                  for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text", ""))
-                  return sb.toString()
-              }
-
-              private fun http(method: String, url: String, body: String?, key: String): String {
-                  val c = URL(url).openConnection() as HttpURLConnection
-                  c.requestMethod = method
-                  c.connectTimeout = 30000
-                  c.readTimeout = 240000
-                  c.setRequestProperty("x-goog-api-key", key)
-                  if (body != null) {
-                      c.doOutput = true
-                      c.setRequestProperty("Content-Type", "application/json")
-                      c.outputStream.use { it.write(body.toByteArray()) }
-                  }
-                  val code = c.responseCode
-                  val s = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
-                  if (code !in 200..299) throw Exception("HTTP $code: ${s.take(300)}")
-                  return s
-              }
-
-              private fun save() {
-                  val bmp = result ?: return
-                  val v = ContentValues().apply {
-                      put(MediaStore.Images.Media.DISPLAY_NAME, "melon_${System.currentTimeMillis()}.png")
-                      put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                      put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/MelonDraw")
-                  }
-                  val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)
-                  if (uri == null) { toast("Не удалось сохранить"); return }
-                  contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                  toast("Сохранено: Pictures/MelonDraw")
-              }
+            @Override public void onDestroy() {
+              instance = null;
+              h.removeCallbacksAndMessages(null);
+              super.onDestroy();
+            }
           }
           EOF
 
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: cd proj && gradle assembleDebug --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MelonDraw-AI-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: AutoSwipe-apk
+          path: proj/app/build/outputs/apk/debug/app-debug.apk
