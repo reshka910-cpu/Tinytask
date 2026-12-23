@@ -1,803 +1,276 @@
-name: Build AutoSwipe APK
-
+name: Build APK
 on:
-  workflow_dispatch:
   push:
-    branches: [main, master]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.7
+          gradle-version: '8.7'
 
-      - name: Generate Android project
+      - name: Create project
         run: |
-          mkdir -p proj/app proj/app/src/main proj/app/src/main/java/com/example/autoswipe proj/app/src/main/res/drawable proj/app/src/main/res/values proj/app/src/main/res/xml
-          cd proj
+          mkdir -p app/src/main/java/com/example/pencil app/src/main/assets
 
           cat > settings.gradle <<'EOF'
-          pluginManagement {
-            repositories { google(); mavenCentral(); gradlePluginPortal() }
-          }
-          dependencyResolutionManagement {
-            repositories { google(); mavenCentral() }
-          }
-          rootProject.name = "AutoSwipe"
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
           include ':app'
           EOF
 
-          cat > build.gradle <<'EOF'
-          plugins { id 'com.android.application' version '8.5.0' apply false }
-          EOF
-
-          cat > gradle.properties <<'EOF'
-          org.gradle.jvmargs=-Xmx2g
-          android.useAndroidX=false
-          EOF
-
           cat > app/build.gradle <<'EOF'
-          plugins { id 'com.android.application' }
+          plugins { id 'com.android.application' version '8.5.2' }
           android {
-            namespace 'com.example.autoswipe'
-            compileSdk 34
-            defaultConfig {
-              applicationId 'com.example.autoswipe'
-              minSdk 26
-              targetSdk 34
-              versionCode 3
-              versionName '3.0'
-            }
-            compileOptions {
-              sourceCompatibility JavaVersion.VERSION_17
-              targetCompatibility JavaVersion.VERSION_17
-            }
+              namespace 'com.example.pencil'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.pencil'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
           }
           EOF
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <queries>
-              <package android:name="com.zhiliaoapp.musically"/>
-              <package android:name="com.ss.android.ugc.trill"/>
-            </queries>
-            <application android:label="AutoSwipe" android:icon="@drawable/ic"
-                android:theme="@android:style/Theme.Material.Light.NoActionBar">
-              <activity android:name=".MainActivity" android:exported="true">
-                <intent-filter>
-                  <action android:name="android.intent.action.MAIN"/>
-                  <category android:name="android.intent.category.LAUNCHER"/>
-                </intent-filter>
-              </activity>
-              <service android:name=".SwipeService" android:exported="true"
-                  android:label="AutoSwipe"
-                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-                <intent-filter>
-                  <action android:name="android.accessibilityservice.AccessibilityService"/>
-                </intent-filter>
-                <meta-data android:name="android.accessibilityservice"
-                    android:resource="@xml/accessibility_config"/>
-              </service>
-              <service android:name=".ToggleTile" android:exported="true"
-                  android:label="Автолистание" android:icon="@drawable/ic"
-                  android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-                <intent-filter>
-                  <action android:name="android.service.quicksettings.action.QS_TILE"/>
-                </intent-filter>
-              </service>
-              <service android:name=".DiagTile" android:exported="true"
-                  android:label="Диагностика" android:icon="@drawable/ic"
-                  android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-                <intent-filter>
-                  <action android:name="android.service.quicksettings.action.QS_TILE"/>
-                </intent-filter>
-              </service>
-            </application>
+              <uses-permission android:name="android.permission.CAMERA"/>
+              <application android:label="Карандаш" android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
           </manifest>
           EOF
 
-          cat > app/src/main/res/drawable/ic.xml <<'EOF'
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="48dp" android:height="48dp"
-              android:viewportWidth="24" android:viewportHeight="24">
-            <path android:fillColor="#FF2196F3" android:pathData="M8,5v14l11,-7z"/>
-          </vector>
-          EOF
+          cat > app/src/main/java/com/example/pencil/MainActivity.java <<'EOF'
+          package com.example.pencil;
 
-          cat > app/src/main/res/values/strings.xml <<'EOF'
-          <resources>
-            <string name="desc">Сам листает видео в TikTok, когда видео закончилось. Ничего не рисует поверх экрана. Для определения конца видео делает уменьшенные снимки экрана, они не сохраняются и никуда не отправляются.</string>
-          </resources>
-          EOF
-
-          cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeWindowStateChanged|typeViewScrolled"
-              android:accessibilityFeedbackType="feedbackGeneric"
-              android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
-              android:canPerformGestures="true"
-              android:canRetrieveWindowContent="true"
-              android:canTakeScreenshot="true"
-              android:notificationTimeout="200"
-              android:description="@string/desc"/>
-          EOF
-
-          cat > app/src/main/java/com/example/autoswipe/DiagTile.java <<'EOF'
-          package com.example.autoswipe;
-
-          import android.service.quicksettings.Tile;
-          import android.service.quicksettings.TileService;
-          import android.widget.Toast;
-
-          public class DiagTile extends TileService {
-            @Override public void onStartListening() {
-              Tile t = getQsTile();
-              if (t == null) return;
-              t.setLabel("Диагностика");
-              t.setState(Tile.STATE_INACTIVE);
-              t.updateTile();
-            }
-
-            @Override public void onClick() {
-              SwipeService s = SwipeService.instance;
-              if (s != null) s.dump();
-              else Toast.makeText(this, "Сначала включите службу AutoSwipe", Toast.LENGTH_LONG).show();
-            }
-          }
-          EOF
-
-          cat > app/src/main/java/com/example/autoswipe/LoopDetector.java <<'EOF'
-          package com.example.autoswipe;
-
-          import java.util.ArrayList;
-
-          /**
-           * Находит момент, когда зацикленное видео началось заново.
-           * Работает по маленьким отпечаткам кадров: запоминает начало видео, а потом ищет резкий скачок
-           * кадра обратно к началу.
-           */
-          final class LoopDetector {
-            static final long REF_MS = 3500;       // сколько первых секунд запоминаем как «начало видео»
-            static final long MIN_LOOP_MS = 5000;  // раньше этого времени повтор не ищем
-            static final float JUMP_ABS = 20f;     // резкий скачок кадра (в абсолютных единицах)
-            static final float JUMP_MIN = 5f;      // минимум для скачка в «спокойном» видео
-            static final float JUMP_REL = 3f;      // или во сколько раз он больше обычной разницы соседних кадров
-            static final float NEAR_MAX = 30f;     // потолок похожести на начало
-            static final float RATIO = 0.5f;       // кадр должен быть минимум вдвое ближе к началу, чем к прошлому кадру
-            static final float CONFIRM = 28f;      // проверка следующим кадром
-
-            private final ArrayList<byte[]> refs = new ArrayList<>();
-            private long start = -1;
-            private byte[] prev;
-            private float avgStep;
-            private boolean pending;
-            private int pendingIdx;
-
-            void reset() {
-              refs.clear();
-              start = -1;
-              prev = null;
-              avgStep = 0;
-              pending = false;
-              pendingIdx = 0;
-            }
-
-            static float dist(byte[] a, byte[] b) {
-              int s = 0;
-              for (int i = 0; i < a.length; i++) s += Math.abs((a[i] & 255) - (b[i] & 255));
-              return s / (float) a.length;
-            }
-
-            /** расстояние до «среднего» между двумя соседними запомненными кадрами (кадр между ними) */
-            private static float distMid(byte[] s, byte[] a, byte[] b) {
-              int t = 0;
-              for (int i = 0; i < s.length; i++) t += Math.abs((s[i] & 255) * 2 - (a[i] & 255) - (b[i] & 255));
-              return t / (2f * s.length);
-            }
-
-            /** расстояние до ближайшего запомненного кадра (и промежуточных) в диапазоне индексов */
-            private float minRange(byte[] s, int from, int to, int[] bestIdx) {
-              float m = Float.MAX_VALUE;
-              int lo = Math.max(0, from), hi = Math.min(to, refs.size() - 1);
-              for (int i = lo; i <= hi; i++) {
-                float d = dist(s, refs.get(i));
-                if (d < m) { m = d; if (bestIdx != null) bestIdx[0] = i; }
-                if (i < hi) {
-                  float dm = distMid(s, refs.get(i), refs.get(i + 1));
-                  if (dm < m) { m = dm; if (bestIdx != null) bestIdx[0] = i; }
-                }
-              }
-              return m;
-            }
-
-            /** @return true, если видео только что началось по второму кругу */
-            boolean feed(long t, byte[] sig) {
-              if (start < 0) start = t;
-              long el = t - start;
-              if (el < REF_MS) {
-                refs.add(sig);
-                if (prev != null) step(dist(sig, prev));
-                prev = sig;
-                return false;
-              }
-              boolean fire = false;
-              boolean candidate = false;
-              float jump = dist(sig, prev);
-              if (pending) {
-                // следующий кадр должен продолжать начало видео: совпадать со следующими запомненными кадрами
-                fire = minRange(sig, pendingIdx, pendingIdx + 2, null) <= CONFIRM;
-                pending = false;
-              } else if (el >= MIN_LOOP_MS) {
-                boolean bigJump = jump >= JUMP_ABS || jump >= Math.max(JUMP_MIN, JUMP_REL * avgStep);
-                if (bigJump) {
-                  int[] bi = new int[1];
-                  float dm = minRange(sig, 0, refs.size() - 1, bi);
-                  if (dm <= NEAR_MAX && dm <= RATIO * jump) {
-                    pending = true;
-                    pendingIdx = bi[0] + 1;
-                    candidate = true;
-                  }
-                }
-              }
-              if (!candidate) step(jump);
-              prev = sig;
-              return fire;
-            }
-
-            private void step(float d) {
-              avgStep = avgStep == 0 ? d : 0.8f * avgStep + 0.2f * d;
-            }
-          }
-          EOF
-
-          cat > app/src/main/java/com/example/autoswipe/MainActivity.java <<'EOF'
-          package com.example.autoswipe;
-
+          import android.Manifest;
           import android.app.Activity;
-          import android.content.Intent;
-          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
           import android.os.Bundle;
-          import android.provider.Settings;
-          import android.view.View;
-          import android.widget.Button;
-          import android.widget.LinearLayout;
-          import android.widget.ScrollView;
-          import android.widget.Switch;
-          import android.widget.TextView;
-          import android.widget.Toast;
+          import android.webkit.PermissionRequest;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebView;
+          import java.io.InputStream;
+          import java.util.Scanner;
 
           public class MainActivity extends Activity {
-            SharedPreferences sp;
-            TextView capText, status;
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) load();
+                  else requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
+              }
 
-            @Override protected void onCreate(Bundle b) {
-              super.onCreate(b);
-              sp = getSharedPreferences("s", 0);
-              int p = (int) (20 * getResources().getDisplayMetrics().density);
-              LinearLayout root = new LinearLayout(this);
-              root.setOrientation(LinearLayout.VERTICAL);
-              root.setPadding(p, p, p, p);
+              @Override
+              public void onRequestPermissionsResult(int code, String[] p, int[] r) { load(); }
 
-              Switch sw = new Switch(this);
-              sw.setText("Автолистание TikTok");
-              sw.setTextSize(24);
-              sw.setChecked(sp.getBoolean("on", false));
-              sw.setOnCheckedChangeListener((v, on) -> {
-                sp.edit().putBoolean("on", on).apply();
-                SwipeService s = SwipeService.instance;
-                if (s != null) s.kick();
-                else if (on) Toast.makeText(this, "Сначала включите службу доступности", Toast.LENGTH_LONG).show();
-              });
-              root.addView(sw);
-
-              capText = new TextView(this);
-              capText.setTextSize(20);
-              capText.setPadding(0, p, 0, 0);
-              root.addView(capText);
-
-              LinearLayout row = new LinearLayout(this);
-              row.setOrientation(LinearLayout.HORIZONTAL);
-              row.addView(btn("−  5 с", v -> changeCap(-5)));
-              row.addView(btn("+  5 с", v -> changeCap(5)));
-              root.addView(row);
-
-              status = new TextView(this);
-              status.setTextSize(17);
-              status.setPadding(0, p, 0, 0);
-              root.addView(status);
-              root.addView(btn("Обновить состояние", v -> refresh()));
-
-              TextView t = new TextView(this);
-              t.setTextSize(17);
-              t.setPadding(0, p, 0, p);
-              t.setText("Как пользоваться:\n"
-                + "1. «Включить службу» → включите AutoSwipe. Если Android не даёт: Настройки → Приложения → AutoSwipe → ⋮ → «Разрешить ограниченные настройки».\n"
-                + "2. Включите переключатель выше. Удобнее добавить плитку «Автолистание» в шторку быстрых настроек (карандаш → найти плитку): так включается и выключается, не выходя из TikTok.\n"
-                + "3. Откройте официальный TikTok. Видео листается само, когда заканчивается. Слишком длинное видео пропускается через время, которое вы задали выше.\n\n"
-                + "Если что-то не так, добавьте плитку «Диагностика», нажмите её в TikTok и вставьте скопированный текст в чат.\n"
-                + "Ничего не рисуется поверх TikTok. Работает только когда TikTok открыт и экран включён. "
-                + "Во время набора текста (клавиатура) листание приостанавливается.");
-              root.addView(t);
-
-              root.addView(btn("Включить службу", v ->
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
-              root.addView(btn("Открыть TikTok", v -> {
-                Intent i = getPackageManager().getLaunchIntentForPackage("com.zhiliaoapp.musically");
-                if (i == null) i = getPackageManager().getLaunchIntentForPackage("com.ss.android.ugc.trill");
-                if (i != null) startActivity(i);
-                else Toast.makeText(this, "TikTok не найден", Toast.LENGTH_LONG).show();
-              }));
-
-              ScrollView sv = new ScrollView(this);
-              sv.addView(root);
-              setContentView(sv);
-              refresh();
-            }
-
-            @Override protected void onResume() {
-              super.onResume();
-              refresh();
-            }
-
-            void changeCap(int d) {
-              int c = Math.max(10, Math.min(900, sp.getInt("cap", 40) + d));
-              sp.edit().putInt("cap", c).apply();
-              refresh();
-            }
-
-            void refresh() {
-              capText.setText("Пропускать видео, которое идёт дольше: " + sp.getInt("cap", 40) + " с");
-              boolean svc = SwipeService.instance != null;
-              status.setText("Состояние\n"
-                + "Служба доступности: " + (svc ? "включена" : "ВЫКЛЮЧЕНА") + "\n"
-                + "Определение конца по кадрам: " + sp.getString("shot", "ещё не проверено") + "\n"
-                + "Полоска прогресса TikTok: " + sp.getString("tree", "ещё не проверено") + "\n"
-                + "Последний раз листало: " + sp.getString("last", "—") + "\n"
-                + sp.getString("stat", ""));
-            }
-
-            Button btn(String s, View.OnClickListener l) {
-              Button b = new Button(this);
-              b.setText(s);
-              b.setTextSize(20);
-              b.setOnClickListener(l);
-              return b;
-            }
+              private void load() {
+                  WebView web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(PermissionRequest request) {
+                          request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                      }
+                  });
+                  setContentView(web);
+                  try (InputStream in = getAssets().open("index.html")) {
+                      String html = new Scanner(in, "UTF-8").useDelimiter("\\A").next();
+                      web.loadDataWithBaseURL("https://app.local/", html, "text/html", "UTF-8", null);
+                  } catch (Exception e) {
+                      throw new RuntimeException(e);
+                  }
+              }
           }
           EOF
 
-          cat > app/src/main/java/com/example/autoswipe/SwipeService.java <<'EOF'
-          package com.example.autoswipe;
+          cat > app/src/main/assets/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html lang="ru"><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <style>
+          body{margin:0;padding:10px;background:#10243a;color:#fff;font-family:sans-serif;text-align:center}
+          #stage{position:relative;display:inline-block}
+          video{display:block;max-width:100%;max-height:48vh}
+          #over{position:absolute;left:0;top:0;width:100%;height:100%}
+          #result{font-size:44px;margin:6px;min-height:52px}
+          button,select{font-size:17px;padding:12px;margin:3px;border:0;border-radius:8px}
+          #pen{display:block;width:100%;padding:22px;background:#ffd23f;color:#10243a;font-weight:bold;user-select:none;touch-action:none}
+          #pen.on{background:#ff5d5d}
+          </style></head><body>
+          <div id="stage"><video id="video" playsinline muted></video><canvas id="over"></canvas></div>
+          <div id="info">Наклейте яркую метку у кончика карандаша и нажмите на неё на экране</div>
+          <div id="result"></div>
+          <button id="pen">Держите, пока пишете линию</button>
+          <button id="guess">Угадать</button>
+          <button id="clear">Стереть</button>
+          <div><select id="letter"></select><button id="learn">Запомнить мой вариант</button></div>
+          <script>
+          const $ = id => document.getElementById(id);
+          const video = $('video'), over = $('over'), ctx = over.getContext('2d');
+          const small = document.createElement('canvas'), sctx = small.getContext('2d', {willReadFrequently: true});
+          let color = null, tip = null, writing = false, strokes = [], frame = null;
 
-          import android.accessibilityservice.AccessibilityService;
-          import android.accessibilityservice.GestureDescription;
-          import android.content.ClipData;
-          import android.content.ClipboardManager;
-          import android.content.SharedPreferences;
-          import android.graphics.Bitmap;
-          import android.graphics.Path;
-          import android.hardware.HardwareBuffer;
-          import android.os.Build;
-          import android.os.Handler;
-          import android.os.Looper;
-          import android.os.PowerManager;
-          import android.util.DisplayMetrics;
-          import android.view.Display;
-          import android.view.accessibility.AccessibilityEvent;
-          import android.view.accessibility.AccessibilityNodeInfo;
-          import android.view.accessibility.AccessibilityWindowInfo;
-          import android.widget.Toast;
+          // Буквы как набор ломаных. Новые буквы добавлять сюда.
+          const BASE = {
+            'А': [[[0,10],[4,0],[8,10]], [[2,6],[6,6]]],
+            'Г': [[[0,10],[0,0],[6,0]]],
+            'П': [[[0,10],[0,0],[7,0],[7,10]]],
+            'Н': [[[0,0],[0,10]], [[7,0],[7,10]], [[0,5],[7,5]]],
+            'Т': [[[0,0],[8,0]], [[4,0],[4,10]]],
+            'Л': [[[0,10],[4,0],[8,10]]],
+            'Х': [[[0,0],[7,10]], [[7,0],[0,10]]],
+            'О': [[[4,0],[1,2],[0,5],[1,8],[4,10],[7,8],[8,5],[7,2],[4,0]]]
+          };
+          let saved = [];
+          try { saved = JSON.parse(localStorage.getItem('samples')) || []; } catch (e) {}
+          for (const k in BASE) $('letter').add(new Option(k));
 
-          import java.util.List;
-          import java.util.concurrent.ExecutorService;
-          import java.util.concurrent.Executors;
+          function hsv(r, g, b) {
+            const max = Math.max(r,g,b), d = max - Math.min(r,g,b);
+            let h = 0;
+            if (d) h = max === r ? (g-b)/d : max === g ? (b-r)/d + 2 : (r-g)/d + 4;
+            return [(h*60+360)%360, max ? d/max : 0, max/255];
+          }
 
-          /**
-           * Листает TikTok, когда видео закончилось. Три способа определить конец, по порядку надёжности:
-           * 1) повтор видео по кадрам (скриншоты маленького размера, Android 11+);
-           * 2) полоска прогресса из дерева доступности, если TikTok её отдаёт;
-           * 3) страховка: максимум времени на одно видео.
-           * Ничего не рисует поверх экрана.
-           */
-          public class SwipeService extends AccessibilityService {
-            static volatile SwipeService instance;
-            static final String P1 = "com.zhiliaoapp.musically", P2 = "com.ss.android.ugc.trill";
-            static final long TICK = 500;
-
-            final Handler h = new Handler(Looper.getMainLooper());
-            final ExecutorService proc = Executors.newSingleThreadExecutor();
-            final LoopDetector det = new LoopDetector();
-            SharedPreferences sp;
-            PowerManager pm;
-
-            boolean inTikTok, looping;
-            long videoStart, ignoreUntil;
-            int tick, offCount;
-
-            // что видно на экране (обновляется раз в секунду)
-            boolean onFeed;
-            AccessibilityNodeInfo feedRoot;
-
-            // кадры
-            boolean shotOk = Build.VERSION.SDK_INT >= 30, shotBusy, shotConfirmed;
-            int shotFails;
-
-            // полоска прогресса
-            boolean treeUseful = true, treeDone;
-            int treeScans, treeMiss, treeSkip;
-            float prevFrac = -1;
-
-            // события прокрутки
-            boolean scrollBad;
-            long scrollWindowStart;
-            int scrollCount;
-
-            int nProgress, nFrames, nTimer;
-
-            final Runnable loop = new Runnable() {
-              @Override public void run() {
-                if (!sp.getBoolean("on", false) || !inTikTok || !pm.isInteractive()) {
-                  looping = false;
-                  return;
-                }
-                long now = System.currentTimeMillis();
-                tick++;
-                if (tick % 2 == 1) checkWindows();
-                if (offCount >= 3) { looping = false; return; }
-                if (!onFeed) {
-                  // клавиатура, шторка и т.п.: время не считаем
-                  videoStart = now;
-                  det.reset();
-                  prevFrac = -1;
-                  h.postDelayed(this, TICK);
-                  return;
-                }
-                if (now < ignoreUntil) {
-                  h.postDelayed(this, TICK);
-                  return;
-                }
-                String why = null;
-                if (tick % 2 == 0 && treeUseful && !treeDone) why = scanTree();
-                if (why == null) requestShot();
-                int cap = sp.getInt("cap", 40);
-                if (why == null && now - videoStart >= cap * 1000L) why = "таймер";
-                if (why != null) doSwipe(why);
-                h.postDelayed(this, TICK);
-              }
+          // Самое подходящее пятно нужного цвета
+          function findTip() {
+            const w = small.width, h = small.height, px = frame.data, seen = new Uint8Array(w*h);
+            const match = i => {
+              const [H,S,V] = hsv(px[i*4], px[i*4+1], px[i*4+2]);
+              const dh = Math.abs(H - color[0]);
+              return Math.min(dh, 360-dh) < 14 && S > color[1]*0.6 && V > color[2]*0.5;
             };
-
-            @Override protected void onServiceConnected() {
-              instance = this;
-              sp = getSharedPreferences("s", 0);
-              pm = (PowerManager) getSystemService(POWER_SERVICE);
-              sp.edit().putString("shot", Build.VERSION.SDK_INT >= 30 ? "ещё не проверено" : "нужен Android 11+").apply();
-            }
-
-            boolean isTikTok(String p) { return p.equals(P1) || p.equals(P2); }
-
-            void kick() {
-              h.post(() -> {
-                if (!looping && sp.getBoolean("on", false) && inTikTok) {
-                  looping = true;
-                  offCount = 0;
-                  resetVideo();
-                  h.postDelayed(loop, TICK);
-                }
-              });
-            }
-
-            void resetVideo() {
-              videoStart = System.currentTimeMillis();
-              det.reset();
-              prevFrac = -1;
-              treeScans = 0;
-              treeDone = false;
-              if (!treeUseful && --treeSkip <= 0) { treeUseful = true; treeMiss = 2; }
-            }
-
-            /** Что сейчас на экране: приложение в фокусе и есть ли клавиатура. */
-            void checkWindows() {
-              String act = null;
-              boolean ime = false;
-              AccessibilityNodeInfo root = null;
-              try {
-                List<AccessibilityWindowInfo> ws = getWindows();
-                if (ws != null) {
-                  for (AccessibilityWindowInfo w : ws) {
-                    if (w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) ime = true;
-                    if (w.isActive()) {
-                      AccessibilityNodeInfo r = w.getRoot();
-                      if (r != null && r.getPackageName() != null) {
-                        act = r.getPackageName().toString();
-                        root = r;
-                      }
-                    }
-                  }
-                }
-              } catch (Throwable ignored) {}
-              boolean tt = act != null && isTikTok(act);
-              feedRoot = tt ? root : null;
-              onFeed = tt && !ime;
-              if (act != null && !tt) offCount++; else if (tt) offCount = 0;
-            }
-
-            // ---------- 1. кадры ----------
-
-            void requestShot() {
-              if (!shotOk || shotBusy || Build.VERSION.SDK_INT < 30) return;
-              shotBusy = true;
-              try {
-                takeScreenshot(Display.DEFAULT_DISPLAY, proc, new TakeScreenshotCallback() {
-                  @Override public void onSuccess(ScreenshotResult r) {
-                    byte[] sig = null;
-                    try { sig = signature(r); } catch (Throwable ignored) {}
-                    final byte[] s = sig;
-                    h.post(() -> onFrame(s));
-                  }
-                  @Override public void onFailure(int code) {
-                    h.post(() -> onShotFail(code));
-                  }
-                });
-              } catch (Throwable t) {
-                shotBusy = false;
-                shotOk = false;
-                sp.edit().putString("shot", "не работает: " + t.getClass().getSimpleName()).apply();
-              }
-            }
-
-            /** Отпечаток кадра: яркость сетки 16x28 в центральной части экрана (без кнопок и подписей). */
-            byte[] signature(ScreenshotResult r) {
-              HardwareBuffer hb = r.getHardwareBuffer();
-              try {
-                Bitmap hw = Bitmap.wrapHardwareBuffer(hb, r.getColorSpace());
-                if (hw == null) return null;
-                Bitmap sw = hw.copy(Bitmap.Config.ARGB_8888, false);
-                hw.recycle();
-                if (sw == null) return null;
-                int W = sw.getWidth(), H = sw.getHeight();
-                int x0 = (int) (W * 0.06), x1 = (int) (W * 0.76), y0 = (int) (H * 0.14), y1 = (int) (H * 0.60);
-                int cols = 16, rows = 28;
-                int cw = (x1 - x0) / cols, ch = (y1 - y0) / rows;
-                byte[] out = new byte[cols * rows];
-                for (int rr = 0; rr < rows; rr++) {
-                  for (int cc = 0; cc < cols; cc++) {
-                    int sum = 0, n = 0;
-                    for (int j = 0; j < 4; j++) {
-                      for (int i = 0; i < 4; i++) {
-                        int px = sw.getPixel(Math.min(W - 1, x0 + cc * cw + (2 * i + 1) * cw / 8),
-                                             Math.min(H - 1, y0 + rr * ch + (2 * j + 1) * ch / 8));
-                        sum += (((px >> 16) & 255) * 2 + ((px >> 8) & 255) * 5 + (px & 255)) >> 3;
-                        n++;
-                      }
-                    }
-                    out[rr * cols + cc] = (byte) (sum / n);
-                  }
-                }
-                sw.recycle();
-                return out;
-              } finally {
-                try { hb.close(); } catch (Throwable ignored) {}
-              }
-            }
-
-            void onFrame(byte[] sig) {
-              shotBusy = false;
-              if (sig == null) {
-                if (++shotFails >= 5) { shotOk = false; sp.edit().putString("shot", "не работает: пустой кадр").apply(); }
-                return;
-              }
-              shotFails = 0;
-              if (!shotConfirmed) {
-                shotConfirmed = true;
-                sp.edit().putString("shot", "работает").apply();
-              }
-              long now = System.currentTimeMillis();
-              if (!looping || !onFeed || now < ignoreUntil || !sp.getBoolean("on", false)) return;
-              if (det.feed(now, sig)) doSwipe("кадры");
-            }
-
-            void onShotFail(int code) {
-              shotBusy = false;
-              if (code == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) return;
-              if (++shotFails >= 5) {
-                shotOk = false;
-                sp.edit().putString("shot", "не работает, код " + code).apply();
-              }
-            }
-
-            // ---------- 2. полоска прогресса ----------
-
-            String scanTree() {
-              AccessibilityNodeInfo root = feedRoot;
-              if (root == null) return null;
-              treeScans++;
-              AccessibilityNodeInfo n = findRange(root, 0, new int[]{0});
-              if (n == null) {
-                if (treeScans >= 8) {
-                  treeDone = true;
-                  if (++treeMiss >= 3) { treeUseful = false; treeSkip = 25; sp.edit().putString("tree", "не найдена").apply(); }
-                }
-                return null;
-              }
-              if (treeMiss != 0 || !"найдена".equals(sp.getString("tree", ""))) {
-                treeMiss = 0;
-                sp.edit().putString("tree", "найдена").apply();
-              }
-              AccessibilityNodeInfo.RangeInfo r = n.getRangeInfo();
-              float span = r.getMax() - r.getMin();
-              if (span <= 0) return null;
-              float f = (r.getCurrent() - r.getMin()) / span;
-              boolean end = false;
-              if (prevFrac >= 0) {
-                if (prevFrac > 0.8f && f < 0.2f) end = true;
-                else if (f < prevFrac - 0.3f) videoStart = System.currentTimeMillis();
-              }
-              if (f >= 0.995f) end = true;
-              prevFrac = f;
-              return end ? "прогресс" : null;
-            }
-
-            AccessibilityNodeInfo findRange(AccessibilityNodeInfo node, int depth, int[] count) {
-              if (depth > 25 || ++count[0] > 600) return null;
-              if (node.getRangeInfo() != null && node.isVisibleToUser()) return node;
-              for (int i = 0; i < node.getChildCount(); i++) {
-                AccessibilityNodeInfo c = node.getChild(i);
-                if (c != null) {
-                  AccessibilityNodeInfo r = findRange(c, depth + 1, count);
-                  if (r != null) return r;
+            let best = null, bestScore = 0;
+            for (let i = 0; i < w*h; i++) {
+              if (seen[i]) continue;
+              seen[i] = 1;
+              if (!match(i)) continue;
+              const stack = [i];
+              let n = 0, sx = 0, sy = 0;
+              while (stack.length) {
+                const j = stack.pop(), x = j % w, y = (j/w) | 0;
+                n++; sx += x; sy += y;
+                for (const k of [x > 0 ? j-1 : -1, x < w-1 ? j+1 : -1, j-w, j+w]) {
+                  if (k >= 0 && k < w*h && !seen[k]) { seen[k] = 1; if (match(k)) stack.push(k); }
                 }
               }
-              return null;
+              if (n < 5) continue;
+              const p = [sx/n, sy/n];
+              const score = n / (1 + (tip ? Math.hypot(p[0]-tip[0], p[1]-tip[1]) / 30 : 0));
+              if (score > bestScore) { bestScore = score; best = p; }
             }
-
-            // ---------- листание ----------
-
-            void doSwipe(String why) {
-              swipe();
-              if (why.equals("прогресс")) nProgress++;
-              else if (why.equals("кадры")) nFrames++;
-              else nTimer++;
-              sp.edit().putString("last", why)
-                .putString("stat", "по кадрам: " + nFrames + ", по прогрессу: " + nProgress + ", по таймеру: " + nTimer).apply();
-              resetVideo();
-              ignoreUntil = System.currentTimeMillis() + 650;
-            }
-
-            void swipe() {
-              DisplayMetrics m = getResources().getDisplayMetrics();
-              Path p = new Path();
-              float x = m.widthPixels * 0.4f;
-              p.moveTo(x, m.heightPixels * 0.78f);
-              p.lineTo(x, m.heightPixels * 0.25f);
-              GestureDescription g = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(p, 0, 250)).build();
-              dispatchGesture(g, null, null);
-            }
-
-            // ---------- события ----------
-
-            @Override public void onAccessibilityEvent(AccessibilityEvent e) {
-              CharSequence c = e.getPackageName();
-              if (c == null) return;
-              String p = c.toString();
-              if (e.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-                // человек сам пролистал видео (или комментарии): начинаем отсчёт заново
-                if (!scrollBad && looping && isTikTok(p) && Build.VERSION.SDK_INT >= 28 && e.getScrollDeltaY() != 0) {
-                  long now = System.currentTimeMillis();
-                  if (now > ignoreUntil) {
-                    if (now - scrollWindowStart > 15000) { scrollWindowStart = now; scrollCount = 0; }
-                    if (++scrollCount > 10) { scrollBad = true; return; }
-                    resetVideo();
-                    ignoreUntil = now + 800;
-                  }
-                }
-                return;
-              }
-              if (p.equals(getPackageName()) || p.equals("com.android.systemui")
-                  || p.contains("inputmethod") || p.contains("keyboard")) return;
-              inTikTok = isTikTok(p);
-              if (inTikTok) kick();
-            }
-
-            @Override public void onInterrupt() {}
-
-            @Override public void onDestroy() {
-              instance = null;
-              h.removeCallbacksAndMessages(null);
-              proc.shutdownNow();
-              super.onDestroy();
-            }
-
-            // ---------- диагностика ----------
-
-            /** Копирует в буфер обмена структуру экрана TikTok, чтобы можно было разобраться, что видит приложение. */
-            void dump() {
-              Toast.makeText(this, "Закройте шторку и оставьте TikTok открытым. Снимок через 4 секунды", Toast.LENGTH_LONG).show();
-              h.postDelayed(() -> {
-                checkWindows();
-                if (feedRoot == null) {
-                  Toast.makeText(this, "TikTok не в фокусе. Откройте его и повторите", Toast.LENGTH_LONG).show();
-                  return;
-                }
-                StringBuilder sb = new StringBuilder();
-                sb.append("SDK ").append(Build.VERSION.SDK_INT).append(' ').append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
-                  .append("\nкадры: ").append(sp.getString("shot", "?"))
-                  .append("\nполоска: ").append(sp.getString("tree", "?"))
-                  .append("\n").append(sp.getString("stat", "")).append("\n\n");
-                dumpNode(feedRoot, 0, sb, new int[]{0});
-                try {
-                  ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                  cm.setPrimaryClip(ClipData.newPlainText("tiktok-tree", sb.toString()));
-                  Toast.makeText(this, "Скопировано (" + sb.length() + " символов). Вставьте в чат", Toast.LENGTH_LONG).show();
-                } catch (Throwable t) {
-                  Toast.makeText(this, "Не удалось скопировать", Toast.LENGTH_LONG).show();
-                }
-              }, 4000);
-            }
-
-            void dumpNode(AccessibilityNodeInfo n, int depth, StringBuilder sb, int[] count) {
-              if (depth > 30 || ++count[0] > 2500) return;
-              for (int i = 0; i < depth; i++) sb.append(' ');
-              String cls = String.valueOf(n.getClassName());
-              sb.append(cls.substring(cls.lastIndexOf('.') + 1));
-              if (n.getViewIdResourceName() != null) sb.append(" id=").append(n.getViewIdResourceName());
-              if (n.getText() != null) sb.append(" t=").append(n.getText());
-              if (n.getContentDescription() != null) sb.append(" d=").append(n.getContentDescription());
-              AccessibilityNodeInfo.RangeInfo r = n.getRangeInfo();
-              if (r != null) sb.append(" range=").append(r.getCurrent()).append('/').append(r.getMax());
-              sb.append('\n');
-              for (int i = 0; i < n.getChildCount(); i++) {
-                AccessibilityNodeInfo c = n.getChild(i);
-                if (c != null) dumpNode(c, depth + 1, sb, count);
-              }
-            }
+            return best;
           }
+
+          function loop() {
+            if (video.videoWidth) {
+              const w = 240, h = Math.round(240 * video.videoHeight / video.videoWidth);
+              if (small.width !== w || small.height !== h) { small.width = over.width = w; small.height = over.height = h; }
+              sctx.drawImage(video, 0, 0, w, h);
+              frame = sctx.getImageData(0, 0, w, h);
+              tip = color ? findTip() : null;
+              if (writing && tip) strokes[strokes.length-1].push(tip);
+              ctx.clearRect(0, 0, w, h);
+              ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 2;
+              for (const s of strokes) {
+                ctx.beginPath();
+                s.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+                ctx.stroke();
+              }
+              if (tip) { ctx.fillStyle = '#ff5d5d'; ctx.beginPath(); ctx.arc(tip[0], tip[1], 4, 0, 7); ctx.fill(); }
+            }
+            requestAnimationFrame(loop);
+          }
+
+          over.onclick = e => {
+            if (!frame) return;
+            const r = over.getBoundingClientRect();
+            const x = Math.min(frame.width-1, Math.floor((e.clientX - r.left) / r.width * frame.width));
+            const y = Math.min(frame.height-1, Math.floor((e.clientY - r.top) / r.height * frame.height));
+            const i = (y * frame.width + x) * 4;
+            const c = hsv(frame.data[i], frame.data[i+1], frame.data[i+2]);
+            if (c[1] < 0.4 || c[2] < 0.25) { $('info').textContent = 'Цвет слишком тусклый. Нужна яркая метка и хороший свет'; return; }
+            color = c; tip = null;
+            $('info').textContent = 'Метка выбрана. Красная точка должна следовать за ней';
+          };
+
+          // 64 точки равномерно по длине линий, без учета масштаба и положения
+          function normalize(lines) {
+            const seg = [];
+            for (const s of lines) for (let i = 1; i < s.length; i++) {
+              const len = Math.hypot(s[i][0]-s[i-1][0], s[i][1]-s[i-1][1]);
+              if (len) seg.push([s[i-1], s[i], len]);
+            }
+            const total = seg.reduce((a, s) => a + s[2], 0);
+            if (!total) return null;
+            const pts = [];
+            let k = 0, passed = 0;
+            for (let i = 0; i < 64; i++) {
+              const d = total * (i + 0.5) / 64;
+              while (passed + seg[k][2] < d && k < seg.length-1) passed += seg[k++][2];
+              const [a, b, len] = seg[k], t = (d - passed) / len;
+              pts.push([a[0] + (b[0]-a[0])*t, a[1] + (b[1]-a[1])*t]);
+            }
+            const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+            const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+            const size = Math.max(x1-x0, y1-y0) || 1;
+            return pts.map(p => [(p[0] - (x0+x1)/2) / size, (p[1] - (y0+y1)/2) / size]);
+          }
+
+          const near = (a, b) => a.reduce((sum, p) => sum + Math.min(...b.map(q => Math.hypot(p[0]-q[0], p[1]-q[1]))), 0) / a.length;
+
+          $('guess').onclick = () => {
+            const me = normalize(strokes);
+            if (!me) { $('result').textContent = 'Нет линий'; return; }
+            const all = Object.entries(BASE).map(([k, v]) => [k, normalize(v)]).concat(saved);
+            const [dist, name] = all.map(([k, t]) => [(near(me, t) + near(t, me)) / 2, k]).sort((a, b) => a[0] - b[0])[0];
+            $('result').textContent = dist < 0.11 ? 'Это ' + name : 'Не уверен, похоже на ' + name;
+          };
+
+          $('learn').onclick = () => {
+            const me = normalize(strokes);
+            if (!me) return;
+            saved.push([$('letter').value, me]);
+            localStorage.setItem('samples', JSON.stringify(saved));
+            $('info').textContent = 'Запомнил букву ' + $('letter').value;
+          };
+
+          $('pen').onpointerdown = e => {
+            if (!color) { $('info').textContent = 'Сначала нажмите на метку на экране'; return; }
+            e.target.setPointerCapture(e.pointerId);
+            strokes.push([]); writing = true; e.target.classList.add('on');
+          };
+          $('pen').onpointerup = $('pen').onpointercancel = e => { writing = false; e.target.classList.remove('on'); };
+          $('pen').oncontextmenu = e => e.preventDefault();
+          $('clear').onclick = () => { strokes = []; writing = false; $('result').textContent = ''; };
+
+          navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 640}}})
+            .then(s => { video.srcObject = s; video.play(); loop(); })
+            .catch(() => $('info').textContent = 'Нет доступа к камере. Разрешите его в настройках и перезапустите');
+          </script></body></html>
           EOF
 
-          cat > app/src/main/java/com/example/autoswipe/ToggleTile.java <<'EOF'
-          package com.example.autoswipe;
-
-          import android.content.SharedPreferences;
-          import android.service.quicksettings.Tile;
-          import android.service.quicksettings.TileService;
-
-          public class ToggleTile extends TileService {
-            @Override public void onStartListening() { update(); }
-
-            @Override public void onClick() {
-              SharedPreferences sp = getSharedPreferences("s", 0);
-              sp.edit().putBoolean("on", !sp.getBoolean("on", false)).apply();
-              update();
-              SwipeService s = SwipeService.instance;
-              if (s != null) s.kick();
-            }
-
-            void update() {
-              Tile t = getQsTile();
-              if (t == null) return;
-              boolean on = getSharedPreferences("s", 0).getBoolean("on", false);
-              t.setLabel("Автолистание");
-              t.setState(on ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
-              t.updateTile();
-            }
-          }
-          EOF
-
-      - name: Build debug APK
-        run: cd proj && gradle assembleDebug --no-daemon
+      - name: Build
+        run: gradle :app:assembleDebug --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AutoSwipe-apk
-          path: proj/app/build/outputs/apk/debug/app-debug.apk
+          name: pencil-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
